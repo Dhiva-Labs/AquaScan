@@ -1,0 +1,8 @@
+build*/
+*.pdf
+*.ppm
+*.pgm
+.idea/
+.vscode/
+.gradle/
+local.properties
