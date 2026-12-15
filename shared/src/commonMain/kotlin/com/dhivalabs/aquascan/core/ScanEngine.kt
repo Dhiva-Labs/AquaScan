@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package com.dhivalabs.aquascan.core
+
+/**
+ * The image pipeline. Android and desktop implement it over JNI; iOS will
+ * implement it over the same C API with cinterop.
+ */
+interface ScanEngine {
+    val version: String
+
+    /** Finds the page outline, or null when no page is visible. */
+    fun detect(image: ScanImage): Detection?
+
+    /** Flattens the [quad] region. 0 for width/height picks a size from the quad. */
+    fun warp(image: ScanImage, quad: Quad, width: Int = 0, height: Int = 0): ScanImage
+
+    fun filter(image: ScanImage, filter: ScanFilter): ScanImage
+
+    /** Rotates clockwise by 90 degrees per quarter turn (negative = counter-clockwise). */
+    fun rotate(image: ScanImage, quarterTurns: Int): ScanImage
+
+    /** Downscales so the longest side is at most [maxDim]; for previews and live detection. */
+    fun resizeToMax(image: ScanImage, maxDim: Int): ScanImage
+
+    fun writeJpeg(image: ScanImage, quality: Int, path: String)
+
+    /** Opens a streaming PDF: pages are written to disk as they are added. */
+    fun openPdf(path: String, title: String? = null, jpegQuality: Int = 80): PdfSink
+}
+
+interface PdfSink : AutoCloseable {
+    fun addPage(image: ScanImage, size: PageSize = PageSize.A4)
+}

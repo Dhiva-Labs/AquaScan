@@ -7,3 +7,5 @@ build*/
 .gradle/
 local.properties
 *.jpg
+.kotlin/
+.gradle/

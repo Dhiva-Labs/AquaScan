@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package com.dhivalabs.aquascan.core
+
+/** Applies a page's edit recipe to its original capture: crop, rotate, filter. */
+fun ScanEngine.render(original: ScanImage, edit: PageEdit): ScanImage {
+    var img = edit.crop?.let { warp(original, it) } ?: original
+    if (edit.rotation != 0) img = rotate(img, edit.rotation)
+    if (edit.filter != ScanFilter.ORIGINAL) img = filter(img, edit.filter)
+    return img
+}
+
+/**
+ * Live preview detection: runs on a small copy of the frame (fast, little
+ * memory) and maps the result back to full-size coordinates.
+ */
+fun ScanEngine.detectOnPreview(frame: ScanImage, previewSize: Int = 480): Detection? {
+    val small = if (maxOf(frame.width, frame.height) > previewSize) resizeToMax(frame, previewSize) else frame
+    val d = detect(small) ?: return null
+    if (small === frame) return d
+    val sx = frame.width.toFloat() / small.width
+    val sy = frame.height.toFloat() / small.height
+    return d.copy(quad = d.quad.scaled(sx, sy))
+}
+
+/**
+ * Exports [document] to a PDF one page at a time: each original is loaded,
+ * rendered, written and released before the next, so memory stays at about
+ * one page however long the document is.
+ */
+fun ScanEngine.exportPdf(
+    document: ScanDocument,
+    path: String,
+    loadOriginal: (sourceKey: String) -> ScanImage,
+    pageSize: PageSize = PageSize.A4,
+    jpegQuality: Int = 80,
+    onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
+) {
+    val pages = document.pages
+    require(pages.isNotEmpty()) { "document has no pages" }
+    openPdf(path, document.title, jpegQuality).use { pdf ->
+        pages.forEachIndexed { i, page ->
+            pdf.addPage(render(loadOriginal(page.sourceKey), page.edit), pageSize)
+            onProgress(i + 1, pages.size)
+        }
+    }
+}

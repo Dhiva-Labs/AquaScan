@@ -24,6 +24,15 @@ Early development. This repository currently holds the shared C++ core used by e
 
 Measured on synthetic 12-megapixel photos (Linux x86-64, Release build): peak memory 54 to 74 MB for a 3-page scan, and memory does not grow with page count. Detection takes about 35 to 40 ms per frame. A 3-page black-and-white PDF is about 40 KB; a color page at JPEG quality 80 is about 360 KB at 41 dB PSNR (checked by decoding with libjpeg).
 
+The `shared` Kotlin Multiplatform module sits on top of the core:
+
+| Part | What it does |
+| --- | --- |
+| `ScanEngine` | Platform-neutral API: detect, warp, filter, rotate, JPEG, streaming PDF |
+| `NativeScanEngine` | JNI implementation for Android and desktop (`core/jni`), including zero-copy detection on camera frames |
+| `ScanDocument` | Pages as originals plus edit recipes (crop, rotation, filter): reorder, multi-select move, duplicate, delete, batch edit, undo and redo |
+| `exportPdf` | Renders and writes one page at a time, so memory stays flat for long documents |
+
 ## Build and test
 
 Needs CMake 3.18+, a C++17 compiler and zlib.
@@ -36,6 +45,12 @@ ctest --test-dir build --output-on-failure
 ```
 
 Sanitizer build: add `-DAQ_SANITIZE=ON`.
+
+Kotlin module (builds the native core and runs the JVM tests against it):
+
+```sh
+./gradlew :shared:desktopTest
+```
 
 Try it on your own photos (PPM or PGM for now; convert with any image tool):
 
