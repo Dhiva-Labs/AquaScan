@@ -7,6 +7,8 @@
 #include <cstdarg>
 #include <vector>
 
+#include "aquascan/jpeg.h"
+
 namespace aq {
 
 namespace {
@@ -145,6 +147,26 @@ bool PdfWriter::write_image_stream(int id, const Image& img, bool bilevel) {
     return true;
 }
 
+bool PdfWriter::write_jpeg_stream(int id, const Image& img) {
+    const int len_id = new_object();
+    begin_object(id);
+    printf_out("<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace %s /BitsPerComponent 8 "
+               "/Filter /DCTDecode /Length %d 0 R >>\nstream\n",
+               img.width, img.height, img.channels == 3 ? "/DeviceRGB" : "/DeviceGray", len_id);
+    size_t total = 0;
+    const bool ok = encode_jpeg(img, opt_.jpeg_quality, [&](const uint8_t* d, size_t n) {
+        if (std::fwrite(d, 1, n, f_) != n) return false;
+        pos_ += static_cast<long long>(n);
+        total += n;
+        return true;
+    });
+    if (!ok) return fail("JPEG encoding failed");
+    printf_out("\nendstream\nendobj\n");
+    begin_object(len_id);
+    printf_out("%zu\nendobj\n", total);
+    return true;
+}
+
 bool PdfWriter::add_page(const Image& img, const PageSize& size) {
     if (!f_) return fail("not open");
     if (img.empty() || (img.channels != 1 && img.channels != 3)) return fail("unsupported image");
@@ -164,7 +186,10 @@ bool PdfWriter::add_page(const Image& img, const PageSize& size) {
     const float ox = (pw - iw) / 2, oy = (ph - ih) / 2;
 
     const int img_id = new_object();
-    if (!write_image_stream(img_id, img, is_bilevel(img))) return false;
+    const bool bilevel = is_bilevel(img);
+    const bool ok = (bilevel || opt_.jpeg_quality <= 0) ? write_image_stream(img_id, img, bilevel)
+                                                        : write_jpeg_stream(img_id, img);
+    if (!ok) return false;
 
     char content[256];
     const int clen = std::snprintf(content, sizeof content, "q %.3f 0 0 %.3f %.3f %.3f cm /Im0 Do Q", iw, ih, ox, oy);

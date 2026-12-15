@@ -18,10 +18,11 @@ Early development. This repository currently holds the shared C++ core used by e
 | `detect` | Finds the page outline in a photo (outline tracing and Hough lines, checked against edge direction and paper/table contrast) |
 | `geometry` | Perspective correction (flattens a tilted page) |
 | `imgproc` | Shadow removal and scan filters: Original, Grayscale, Black and white, Enhance, Lighten |
-| `pdf` | Streaming PDF writer: one page in memory at a time; black-and-white pages packed to 1 bit per pixel |
+| `pdf` | Streaming PDF writer: one page in memory at a time; JPEG for gray and color pages, 1 bit per pixel for black-and-white pages |
+| `jpeg` | Small baseline JPEG encoder (no metadata written), streams straight into the PDF |
 | `aquascan.h` | Stable C interface for Kotlin (JNI) and Swift |
 
-Measured on synthetic 12-megapixel photos (Linux x86-64, Release build): peak memory 54 to 74 MB for a 3-page scan, and memory does not grow with page count. Detection takes about 35 to 40 ms per frame. A 3-page black-and-white PDF is about 40 KB.
+Measured on synthetic 12-megapixel photos (Linux x86-64, Release build): peak memory 54 to 74 MB for a 3-page scan, and memory does not grow with page count. Detection takes about 35 to 40 ms per frame. A 3-page black-and-white PDF is about 40 KB; a color page at JPEG quality 80 is about 360 KB at 41 dB PSNR (checked by decoding with libjpeg).
 
 ## Build and test
 
@@ -42,12 +43,11 @@ Try it on your own photos (PPM or PGM for now; convert with any image tool):
 ./build/aqscan -f bw -p a4 -t "Physics notes" -o notes.pdf page1.ppm page2.ppm
 ```
 
-Filters: `original`, `gray`, `bw`, `enhance`, `lighten`. Page sizes: `a4`, `letter`, `auto`.
+Filters: `original`, `gray`, `bw`, `enhance`, `lighten`. Page sizes: `a4`, `letter`, `auto`. JPEG quality: `-q 1..100` (default 80, `0` = lossless).
 
 ## Known limits
 
 - Page edges with very little contrast against the table (about 12 grey levels or less) are not found yet. A small learned edge model is planned for this.
-- Color pages are stored losslessly, so they are large. JPEG output comes next.
 - No OCR yet. Planned: PaddleOCR models for English first, then Tamil, Hindi and other Indian languages.
 
 ## Roadmap

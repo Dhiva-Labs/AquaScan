@@ -22,6 +22,7 @@ add_library(aquascan
   src/geometry.cpp
   src/detect.cpp
   src/pdf.cpp
+  src/jpeg.cpp
   src/capi.cpp
 )
 target_include_directories(aquascan PUBLIC include)
@@ -57,6 +58,7 @@ if(AQ_BUILD_TESTS)
     tests/test_detect.cpp
     tests/test_filters.cpp
     tests/test_pdf.cpp
+    tests/test_jpeg.cpp
     tests/test_capi.cpp
   )
   target_link_libraries(aq_tests PRIVATE aquascan)

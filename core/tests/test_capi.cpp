@@ -42,13 +42,15 @@ TEST(capi_scan_to_pdf_from_rgba) {
     CHECK(aq_filter(fv, AQ_FILTER_BLACK_WHITE, &bw) == AQ_OK);
     CHECK(bw.channels == 1);
 
-    aq_pdf* pdf = aq_pdf_open("capi.pdf", "C API test");
+    aq_pdf* pdf = aq_pdf_open("capi.pdf", "C API test", 80);
     CHECK(pdf != nullptr);
     const aq_image_view bv{bw.data, bw.width, bw.height, 1, bw.width};
     CHECK(aq_pdf_add_page(pdf, bv, 595.28f, 841.89f, 0) == AQ_OK);
     CHECK(aq_pdf_add_page(pdf, fv, 0, 0, 200) == AQ_OK);
     CHECK(aq_pdf_close(pdf) == AQ_OK);
 
+    CHECK(aq_write_jpeg(fv, 85, "capi.jpg") == AQ_OK);
+    CHECK(aq_write_jpeg(fv, 0, "bad.jpg") == AQ_ERR_ARG);
     aq_image_free(&flat);
     aq_image_free(&bw);
     CHECK(flat.data == nullptr);

@@ -14,6 +14,9 @@ namespace aq {
 struct PdfOptions {
     std::string title;            // empty = no title written
     bool write_producer = false;  // off by default: minimal metadata
+    // Gray and color pages: JPEG at this quality (1..100); 0 = lossless Flate.
+    // Pure black-and-white pages always use lossless 1-bit Flate.
+    int jpeg_quality = 80;
 };
 
 // Page size in PDF points (1/72 inch).
@@ -27,9 +30,9 @@ struct PageSize {
 };
 
 // Writes one page at a time straight to disk, so memory use stays at about
-// one page no matter how many pages the document has. Images are stored
-// losslessly with Flate; pure black-and-white pages are packed to 1 bit per
-// pixel, which makes text scans very small.
+// one page no matter how many pages the document has. Gray and color pages
+// are JPEG by default; pure black-and-white pages are packed to 1 bit per
+// pixel with Flate, which makes text scans very small.
 class PdfWriter {
 public:
     PdfWriter() = default;
@@ -47,6 +50,7 @@ private:
     int new_object();
     void begin_object(int id);
     bool write_image_stream(int id, const Image& img, bool bilevel);
+    bool write_jpeg_stream(int id, const Image& img);
     bool fail(const std::string& msg);
     void printf_out(const char* fmt, ...);
 

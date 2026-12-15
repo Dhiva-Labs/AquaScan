@@ -77,9 +77,14 @@ AQ_API int aq_resize_to_max(aq_image_view img, int max_dim, aq_image* out);
 
 AQ_API void aq_image_free(aq_image* img);
 
+/* Writes a baseline JPEG file (no metadata). quality 1..100. */
+AQ_API int aq_write_jpeg(aq_image_view img, int quality, const char* path_utf8);
+
 /* Streaming PDF writer: open, add pages one at a time, close. */
 typedef struct aq_pdf aq_pdf;
-AQ_API aq_pdf* aq_pdf_open(const char* path_utf8, const char* title_utf8);
+/* jpeg_quality: 1..100 for gray/color pages, 0 = lossless. Black-and-white
+ * pages are always stored losslessly at 1 bit per pixel. */
+AQ_API aq_pdf* aq_pdf_open(const char* path_utf8, const char* title_utf8, int jpeg_quality);
 /* page_w_pt/page_h_pt <= 0 sizes the page from the image at `dpi`. */
 AQ_API int aq_pdf_add_page(aq_pdf* pdf, aq_image_view img, float page_w_pt, float page_h_pt, float dpi);
 /* Finishes the file and frees the handle, also on error. */

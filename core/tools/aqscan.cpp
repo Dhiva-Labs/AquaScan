@@ -21,6 +21,7 @@ namespace {
 void usage() {
     std::fprintf(stderr,
                  "usage: aqscan [-f original|gray|bw|enhance|lighten] [-p a4|letter|auto] [-t title]\n"
+                 "              [-q jpeg_quality 1..100, 0 = lossless]\n"
                  "              [--debug-dir DIR] -o out.pdf input.ppm|pgm ...\n");
 }
 
@@ -40,6 +41,7 @@ int main(int argc, char** argv) {
     aq::Filter filter = aq::Filter::Enhance;
     aq::PageSize page = aq::PageSize::A4();
     std::string out, title, debug_dir;
+    int jpeg_quality = 80;
     std::vector<std::string> inputs;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
@@ -50,6 +52,7 @@ int main(int argc, char** argv) {
         if (a == "-o") out = need("-o");
         else if (a == "-t") title = need("-t");
         else if (a == "--debug-dir") debug_dir = need("--debug-dir");
+        else if (a == "-q") jpeg_quality = std::atoi(need("-q"));
         else if (a == "-f") {
             if (!parse_filter(need("-f"), &filter)) { usage(); return 2; }
         } else if (a == "-p") {
@@ -64,7 +67,10 @@ int main(int argc, char** argv) {
     if (out.empty() || inputs.empty()) { usage(); return 2; }
 
     aq::PdfWriter pdf;
-    if (!pdf.open(out, {title, false})) {
+    aq::PdfOptions popt;
+    popt.title = title;
+    popt.jpeg_quality = jpeg_quality;
+    if (!pdf.open(out, popt)) {
         std::fprintf(stderr, "error: %s\n", pdf.error().c_str());
         return 1;
     }

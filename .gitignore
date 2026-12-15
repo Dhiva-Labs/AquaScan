@@ -6,3 +6,4 @@ build*/
 .vscode/
 .gradle/
 local.properties
+*.jpg

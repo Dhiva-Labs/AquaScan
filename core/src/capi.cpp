@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "aquascan/aquascan.h"
 
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <new>
@@ -8,6 +9,7 @@
 #include "aquascan/detect.h"
 #include "aquascan/geometry.h"
 #include "aquascan/imgproc.h"
+#include "aquascan/jpeg.h"
 #include "aquascan/pdf.h"
 
 #ifndef AQUASCAN_VERSION
@@ -130,12 +132,31 @@ void aq_image_free(aq_image* img) {
     img->data = nullptr;
 }
 
-aq_pdf* aq_pdf_open(const char* path, const char* title) {
+int aq_write_jpeg(aq_image_view v, int quality, const char* path) {
+    if (!path || quality < 1 || quality > 100) return AQ_ERR_ARG;
+    aq::Image img;
+    if (!import(v, &img)) return AQ_ERR_ARG;
+    std::FILE* f = std::fopen(path, "wb");
+    if (!f) return AQ_ERR_IO;
+    const bool ok = aq::encode_jpeg(img, quality, [f](const uint8_t* d, size_t n) {
+        return std::fwrite(d, 1, n, f) == n;
+    });
+    const bool closed = std::fclose(f) == 0;
+    if (!ok || !closed) {
+        std::remove(path);
+        return AQ_ERR_IO;
+    }
+    return AQ_OK;
+}
+
+aq_pdf* aq_pdf_open(const char* path, const char* title, int jpeg_quality) {
+    if (jpeg_quality < 0 || jpeg_quality > 100) return nullptr;
     if (!path) return nullptr;
     aq_pdf* p = new (std::nothrow) aq_pdf;
     if (!p) return nullptr;
     aq::PdfOptions opt;
     if (title) opt.title = title;
+    opt.jpeg_quality = jpeg_quality;
     if (!p->writer.open(path, opt)) {
         delete p;
         return nullptr;

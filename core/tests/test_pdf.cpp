@@ -34,7 +34,9 @@ aq::Image test_page(int ch) {
 TEST(pdf_three_pages_valid_structure) {
     const char* path = "test_out.pdf";
     aq::PdfWriter w;
-    CHECK(w.open(path, {"Physics notes (week 3)", false}));
+    aq::PdfOptions opt;
+    opt.title = "Physics notes (week 3)";
+    CHECK(w.open(path, opt));
     CHECK(w.add_page(test_page(3), aq::PageSize::A4()));
     CHECK(w.add_page(test_page(1), {}));
     CHECK(w.add_page(aq::apply_filter(test_page(1), aq::Filter::BlackWhite), aq::PageSize::Letter()));
@@ -45,6 +47,7 @@ TEST(pdf_three_pages_valid_structure) {
     CHECK(pdf.rfind("%PDF-1.7", 0) == 0);
     CHECK(pdf.find("/Count 3") != std::string::npos);
     CHECK(pdf.find("/BitsPerComponent 1") != std::string::npos);
+    CHECK(pdf.find("/DCTDecode") != std::string::npos);  // color/gray pages are JPEG
     CHECK(pdf.find("/Title (Physics notes \\(week 3\\))") != std::string::npos);
     CHECK(pdf.find("/Producer") == std::string::npos);  // minimal metadata by default
     CHECK(pdf.size() > 20 && pdf.compare(pdf.size() - 6, 6, "%%EOF\n") == 0);
@@ -71,7 +74,9 @@ TEST(pdf_bilevel_is_much_smaller) {
     const aq::Image gray = test_page(1);
     const aq::Image bw = aq::apply_filter(gray, aq::Filter::BlackWhite);
     aq::PdfWriter a, b;
-    CHECK(a.open("gray.pdf") && a.add_page(gray) && a.close());
+    aq::PdfOptions lossless;
+    lossless.jpeg_quality = 0;
+    CHECK(a.open("gray.pdf", lossless) && a.add_page(gray) && a.close());
     CHECK(b.open("bw.pdf") && b.add_page(bw) && b.close());
     const size_t ga = read_file("gray.pdf").size(), bb = read_file("bw.pdf").size();
     std::printf("    gray page %zu bytes, black-and-white page %zu bytes\n", ga, bb);
