@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">AquaScan</string>
+
+    <!-- Library -->
+    <string name="library_title">Documents</string>
+    <string name="library_empty">No documents yet.\nTap Scan to turn paper into a PDF. Everything stays on this phone.</string>
+    <string name="action_scan">Scan</string>
+    <string name="action_import">Import photos</string>
+    <string name="action_share">Share</string>
+    <string name="action_open">Open</string>
+    <string name="action_save_to_device">Save to device</string>
+    <string name="action_delete">Delete</string>
+    <string name="doc_details">%1$s · %2$s</string>
+    <string name="delete_confirm_title">Delete document?</string>
+    <string name="delete_confirm_text">"%1$s" will be removed from AquaScan.</string>
+    <string name="cancel">Cancel</string>
+    <string name="no_pdf_viewer">No app found to open PDFs.</string>
+    <string name="saved_to_device">Saved.</string>
+
+    <!-- Camera -->
+    <string name="camera_permission_needed">AquaScan needs the camera to scan pages. Photos never leave your phone.</string>
+    <string name="grant_permission">Allow camera</string>
+    <string name="camera_hint_found">Page found. Hold steady.</string>
+    <string name="camera_hint_searching">Looking for a page…</string>
+    <string name="action_capture">Capture</string>
+    <string name="action_done">Done (%1$d)</string>
+    <string name="auto_capture">Auto</string>
+    <string name="capture_failed">Could not take the photo.</string>
+
+    <!-- Review -->
+    <string name="review_title">%1$d pages</string>
+    <string name="review_hint">Tap pages to select them. Edits apply to every selected page.</string>
+    <string name="action_add_pages">Add</string>
+    <string name="action_export">Save PDF</string>
+    <string name="action_rotate">Rotate</string>
+    <string name="action_crop">Crop</string>
+    <string name="action_move_left">Move earlier</string>
+    <string name="action_move_right">Move later</string>
+    <string name="action_duplicate">Duplicate</string>
+    <string name="action_undo">Undo</string>
+    <string name="action_redo">Redo</string>
+    <string name="action_select_all">Select all</string>
+    <string name="action_discard">Discard</string>
+    <string name="discard_confirm_title">Discard this scan?</string>
+    <string name="discard_confirm_text">The photos in this scan will be deleted.</string>
+    <string name="filter_original">Original</string>
+    <string name="filter_gray">Gray</string>
+    <string name="filter_bw">B&amp;W</string>
+    <string name="filter_enhance">Enhance</string>
+    <string name="filter_lighten">No shadow</string>
+
+    <!-- Crop -->
+    <string name="crop_title">Adjust corners</string>
+    <string name="crop_reset">Whole photo</string>
+    <string name="crop_auto">Auto detect</string>
+    <string name="crop_apply">Apply</string>
+
+    <!-- Export -->
+    <string name="export_title">Save as PDF</string>
+    <string name="export_name">Name</string>
+    <string name="export_page_size">Page size</string>
+    <string name="export_quality">Quality</string>
+    <string name="size_a4">A4</string>
+    <string name="size_letter">Letter</string>
+    <string name="size_fit">Fit photo</string>
+    <string name="quality_small">Small</string>
+    <string name="quality_balanced">Balanced</string>
+    <string name="quality_high">High</string>
+    <string name="exporting">Saving page %1$d of %2$d…</string>
+    <string name="export_failed">Could not save the PDF: %1$s</string>
+    <string name="export_done">Saved %1$s</string>
+</resources>

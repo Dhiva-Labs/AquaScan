@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A water drop over a page corner. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#FFFFFFFF"
+        android:pathData="M36,30h28l10,10v38a4,4 0 0 1 -4,4H36a4,4 0 0 1 -4,-4V34a4,4 0 0 1 4,-4z" />
+    <path android:fillColor="#FFB8E6EA" android:pathData="M64,30v10h10z" />
+    <path android:fillColor="#FF0E7C86"
+        android:pathData="M53,46c0,0 -10,11 -10,18a10,10 0 0 0 20,0c0,-7 -10,-18 -10,-18z" />
+</vector>

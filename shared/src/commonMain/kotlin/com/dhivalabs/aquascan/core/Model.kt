@@ -32,6 +32,12 @@ data class Quad(val topLeft: Point, val topRight: Point, val bottomRight: Point,
     fun scaled(sx: Float, sy: Float = sx): Quad =
         Quad(topLeft.times(sx, sy), topRight.times(sx, sy), bottomRight.times(sx, sy), bottomLeft.times(sx, sy))
 
+    /** Pixel coordinates -> relative (0..1) coordinates of a [width] x [height] image. */
+    fun toRelative(width: Int, height: Int): Quad = scaled(1f / width, 1f / height)
+
+    /** Relative (0..1) coordinates -> pixels of a [width] x [height] image. */
+    fun toPixels(width: Int, height: Int): Quad = scaled(width.toFloat(), height.toFloat())
+
     /** Moves one corner, e.g. while the user drags a handle. */
     fun withCorner(index: Int, p: Point): Quad = when (index) {
         0 -> copy(topLeft = p)

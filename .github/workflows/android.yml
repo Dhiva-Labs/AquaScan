@@ -1,0 +1,33 @@
+name: android
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Shared tests (Kotlin + native core over JNI)
+        run: ./gradlew --stacktrace :shared:desktopTest
+      - name: Build Android app
+        run: ./gradlew --stacktrace :androidApp:assembleDebug :androidApp:assembleRelease
+      - name: Check the app requests no internet access
+        run: |
+          MANIFEST=$(find androidApp/build/intermediates -path '*release*' -name AndroidManifest.xml | grep merged_manifest | head -1)
+          echo "Checking $MANIFEST"
+          ! grep -q 'android.permission.INTERNET' "$MANIFEST"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aquascan-debug-apk
+          path: androidApp/build/outputs/apk/debug/*.apk
+          if-no-files-found: error

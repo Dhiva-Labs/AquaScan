@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package com.dhivalabs.aquascan.core
 
-/** Applies a page's edit recipe to its original capture: crop, rotate, filter. */
+/**
+ * Applies a page's edit recipe to its original capture: crop, rotate, filter.
+ * The crop is relative (0..1), so any decoded size of the original works.
+ */
 fun ScanEngine.render(original: ScanImage, edit: PageEdit): ScanImage {
-    var img = edit.crop?.let { warp(original, it) } ?: original
+    var img = edit.crop?.let { warp(original, it.toPixels(original.width, original.height)) } ?: original
     if (edit.rotation != 0) img = rotate(img, edit.rotation)
     if (edit.filter != ScanFilter.ORIGINAL) img = filter(img, edit.filter)
     return img
