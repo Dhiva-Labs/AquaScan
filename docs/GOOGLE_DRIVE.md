@@ -39,10 +39,16 @@ Like CloudDrop, AquaScan uses a Google OAuth client of type **Desktop app** (the
 allows the loopback redirect; Android-type clients are tied to one signing key, which would
 break F-Droid and self-built APKs). Its ID and secret are compiled into the cloud build:
 
-- CI reads the repository secrets `AQUASCAN_GOOGLE_CLIENT_ID` and
-  `AQUASCAN_GOOGLE_CLIENT_SECRET`.
-- Local builds read the same environment variables, or the Gradle properties
-  `aquascan.google_client_id` / `aquascan.google_client_secret`.
+- **Local builds** (how release and test APKs are made, like CloudDrop's packages): run
+  `./scripts/set-oauth-client.sh ~/Downloads/client_secret_….json` once. It writes
+  `oauth-client.env` at the repository root, which is gitignored, so the public repository never
+  holds the client.
+- The environment variables `AQUASCAN_GOOGLE_CLIENT_ID` / `AQUASCAN_GOOGLE_CLIENT_SECRET`, or the
+  Gradle properties `aquascan.google_client_id` / `aquascan.google_client_secret`, override it.
+- CI builds have no client unless the repository secrets of the same names are set.
+
+The client lives in the Google Cloud project "AquaScan" (Desktop client "AquaScan app",
+scope `drive.file` only, published).
 
 As Google's docs say for installed apps, this "secret" is not confidential. Builds without
 a client (forks, source builds) ask the user for their own in the Drive dialog
@@ -57,7 +63,7 @@ a client (forks, source builds) ask the user for their own in the Drive dialog
    security assessment). Publish it to *In production*; while it is in *Testing*, only listed
    test users can sign in and their tokens expire after 7 days.
 3. **Credentials → Create credentials → OAuth client ID → Desktop app**.
-4. Put the ID and secret in the repository secrets above.
+4. Download its JSON and run `./scripts/set-oauth-client.sh` on it.
 
 ## Build it
 
