@@ -57,7 +57,11 @@ android {
         debug {
             applicationIdSuffix = ".debug"
             // The commit is shown on the Documents screen, to tell test builds apart.
-            versionNameSuffix = "-debug" + (System.getenv("GITHUB_SHA")?.take(7)?.let { "-$it" } ?: "")
+            val commit = System.getenv("GITHUB_SHA")?.take(7)
+                ?: runCatching {
+                    providers.exec { commandLine("git", "rev-parse", "--short=7", "HEAD") }.standardOutput.asText.get().trim()
+                }.getOrNull()
+            versionNameSuffix = "-debug" + (commit?.takeIf { it.isNotEmpty() }?.let { "-$it" } ?: "")
         }
         release {
             isMinifyEnabled = true
