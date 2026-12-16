@@ -72,7 +72,12 @@ fun CropScreen(vm: ScanViewModel, pageId: String) {
     var dragging by remember { mutableIntStateOf(-1) }
     val accent = MaterialTheme.colorScheme.primary
 
-    Scaffold(topBar = { TopAppBar(title = { Text(stringResource(R.string.crop_title)) }) }) { pad ->
+    Scaffold(topBar = {
+        TopAppBar(
+            title = { Text(stringResource(R.string.crop_title)) },
+            navigationIcon = { IconAction(R.drawable.ic_arrow_back, stringResource(R.string.action_back)) { vm.back() } },
+        )
+    }) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
             Box(Modifier.weight(1f).fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
                 val bmp = photo

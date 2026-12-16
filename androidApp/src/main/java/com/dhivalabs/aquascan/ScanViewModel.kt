@@ -4,6 +4,9 @@ package com.dhivalabs.aquascan
 import android.app.ActivityManager
 import android.app.Application
 import android.graphics.Bitmap
+import android.graphics.Color
+import android.graphics.pdf.PdfRenderer
+import android.os.ParcelFileDescriptor
 import android.net.Uri
 import android.util.LruCache
 import androidx.compose.runtime.getValue
@@ -44,6 +47,7 @@ sealed interface Screen {
     data object Review : Screen
     data class Crop(val pageId: String) : Screen
     data object Text : Screen
+    data object Settings : Screen
 }
 
 enum class Quality(val jpeg: Int) { SMALL(60), BALANCED(78), HIGH(90) }
@@ -51,6 +55,7 @@ enum class Quality(val jpeg: Int) { SMALL(60), BALANCED(78), HIGH(90) }
 class ScanViewModel(app: Application) : AndroidViewModel(app) {
     val engine = NativeScanEngine()
     val storage = Storage(app.filesDir)
+    val settings = AppSettings(app.getSharedPreferences("ui", android.content.Context.MODE_PRIVATE))
 
     /** Low-memory phones get smaller working images. */
     private val maxPixels: Long = run {
@@ -75,6 +80,9 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
     var busyMessage by mutableStateOf<String?>(null)
         private set
     var lastExport by mutableStateOf<File?>(null)
+
+    /** A document just saved, announced once on the library screen. */
+    var exportNotice by mutableStateOf<File?>(null)
 
     // Rendered thumbnails keyed by page id + edit; about 24 MB at most.
     private val thumbs = object : LruCache<String, Bitmap>(24 * 1024 * 1024) {
@@ -144,9 +152,71 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
         documents.addAll(storage.listDocuments())
     }
 
+    /** Documents matching [query], in the order chosen in settings. */
+    fun visibleDocuments(query: String): List<File> {
+        val q = query.trim()
+        val list = if (q.isEmpty()) documents.toList() else documents.filter { it.nameWithoutExtension.contains(q, ignoreCase = true) }
+        return when (settings.sort) {
+            SortOrder.NEWEST -> list.sortedByDescending { it.lastModified() }
+            SortOrder.OLDEST -> list.sortedBy { it.lastModified() }
+            SortOrder.NAME -> list.sortedBy { it.nameWithoutExtension.lowercase(Locale.getDefault()) }
+            SortOrder.SIZE -> list.sortedByDescending { it.length() }
+        }
+    }
+
     fun deleteDocument(f: File) {
         f.delete()
+        if (lastExport == f) lastExport = null
         refreshLibrary()
+    }
+
+    /** Renames a saved PDF (a taken name gets a number added); false if the file could not be renamed. */
+    fun renameDocument(f: File, title: String): Boolean {
+        if (Storage.safeName(title) == f.nameWithoutExtension) return true
+        val target = storage.newDocument(title)
+        val ok = f.renameTo(target)
+        if (ok && lastExport == f) lastExport = target
+        refreshLibrary()
+        return ok
+    }
+
+    // First-page previews of saved PDFs, rendered with the platform's PdfRenderer.
+    private val pdfThumbs = object : LruCache<String, Bitmap>(12 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap) = value.byteCount
+    }
+
+    fun pdfThumbKey(f: File) = "${f.path}:${f.lastModified()}"
+
+    fun cachedPdfThumb(f: File): Bitmap? = pdfThumbs.get(pdfThumbKey(f))
+
+    suspend fun pdfThumbnail(f: File, widthPx: Int = 360): Bitmap? = withContext(Dispatchers.IO) {
+        pdfThumbs.get(pdfThumbKey(f))?.let { return@withContext it }
+        runCatching {
+            ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
+                PdfRenderer(fd).use { r ->
+                    if (r.pageCount == 0) return@runCatching null
+                    r.openPage(0).use { page ->
+                        val h = (widthPx.toFloat() * page.height / page.width).toInt().coerceIn(1, widthPx * 3)
+                        val bmp = Bitmap.createBitmap(widthPx, h, Bitmap.Config.ARGB_8888)
+                        bmp.eraseColor(Color.WHITE)
+                        page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                        bmp
+                    }
+                }
+            }
+        }.getOrNull()?.also { pdfThumbs.put(pdfThumbKey(f), it) }
+    }
+
+    /** Page count of a saved PDF, or 0 if it cannot be read. */
+    private val pageCounts = HashMap<String, Int>()
+
+    suspend fun pdfPageCount(f: File): Int = withContext(Dispatchers.IO) {
+        synchronized(pageCounts) { pageCounts[pdfThumbKey(f)] }?.let { return@withContext it }
+        val n = runCatching {
+            ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY).use { fd -> PdfRenderer(fd).use { it.pageCount } }
+        }.getOrDefault(0)
+        synchronized(pageCounts) { pageCounts[pdfThumbKey(f)] = n }
+        n
     }
 
     fun copyToUri(f: File, uri: Uri) {
@@ -174,7 +244,8 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
     fun addOriginal(file: File) {
         viewModelScope.launch {
             addLock.withLock {
-                val edit = withContext(Dispatchers.Default) { runCatching { autoEdit(file) }.getOrNull() } ?: PageEdit()
+                val edit = withContext(Dispatchers.Default) { runCatching { autoEdit(file) }.getOrNull() }
+                    ?: PageEdit(filter = settings.defaultFilter)
                 mutate { add(Page(UUID.randomUUID().toString(), file.name, edit)) }
             }
         }
@@ -191,14 +262,15 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
      * that make the page upright (sideways or upside-down shots).
      */
     private fun autoEdit(file: File): PageEdit {
-        val d = Images.decode(file, 1_000_000L, engine) ?: return PageEdit()
+        val filter = settings.defaultFilter
+        val d = Images.decode(file, 1_000_000L, engine) ?: return PageEdit(filter = filter)
         val img = d.image
         val crop = engine.detect(img)?.quad?.toRelative(img.width, img.height)
-        val turns = runCatching {
+        val turns = if (!settings.autoRotate) 0 else runCatching {
             val page = crop?.let { engine.warp(img, it.toPixels(img.width, img.height)) } ?: img
             ocr.orientation()?.correction(page) ?: 0
         }.getOrDefault(0)
-        return PageEdit(crop = crop, rotation = turns)
+        return PageEdit(crop = crop, rotation = turns, filter = filter)
     }
 
     override fun onCleared() {
@@ -362,6 +434,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
                 revision++
                 refreshLibrary()
                 lastExport = out
+                exportNotice = out
                 resetTo(Screen.Library)
                 onDone(out)
             }.onFailure {
