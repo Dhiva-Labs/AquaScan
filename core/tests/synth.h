@@ -15,6 +15,8 @@ struct Scene {
     float shadow = 0;           // 0..1, darkens one side of the page
     bool text = true;           // draw dark text-like bars on the page
     bool color = true;          // RGB output (slightly warm paper)
+    int background_r = 10;      // background tint added to red / blue (wood, coloured cloth)
+    int background_b = -5;
     unsigned seed = 1;
 };
 

@@ -95,5 +95,7 @@ class ScanDocumentTest {
         assertEquals(Point(200f, 100f), q.bottomRight)
         assertEquals(Point(5f, 5f), q.withCorner(0, Point(5f, 5f)).topLeft)
         assertEquals(q, Quad.fromArray(q.toArray()))
+        assertEquals(Point(1f, 1f), Quad.fullFrame(400, 300).toRelative(400, 300).bottomRight)
+        assertEquals(Point(400f, 300f), Quad.fullFrame(1, 1).toPixels(400, 300).bottomRight)
     }
 }

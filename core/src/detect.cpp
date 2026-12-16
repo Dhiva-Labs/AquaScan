@@ -102,67 +102,146 @@ void edge_support(const EdgeMaps& m, const Quad& q, float* min_side, float* mean
     const Image& edges = *m.thin;
     const Image& g = *m.blurred;
     const int w = edges.width, h = edges.height;
-    float total = 0, worst = 1;
-    int border_sides = 0;
     const float cos_tol = 0.9f;  // cos(25 deg)
+    const float cx = (q.p[0].x + q.p[1].x + q.p[2].x + q.p[3].x) / 4;
+    const float cy = (q.p[0].y + q.p[1].y + q.p[2].y + q.p[3].y) / 4;
+    float frac[4];
+    bool on_border[4];
+    int border_sides = 0;
+    double paper_sum = 0, back_sum = 0;  // brightness just inside / outside the real sides
+    int paper_n = 0, back_n = 0;
     for (int s = 0; s < 4; ++s) {
         const PointF a = q.p[s], b = q.p[(s + 1) % 4];
         const float border = 3;
-        const bool on_border = (a.x <= border && b.x <= border) || (a.y <= border && b.y <= border) ||
-                               (a.x >= w - 1 - border && b.x >= w - 1 - border) ||
-                               (a.y >= h - 1 - border && b.y >= h - 1 - border);
-        float frac = 1;
-        border_sides += on_border;
-        if (!on_border) {
-            const float len = std::max(1e-3f, std::hypot(b.x - a.x, b.y - a.y));
-            const float nx = -(b.y - a.y) / len, ny = (b.x - a.x) / len;  // side normal
-            const int n = 48;
-            int hits = 0;
-            for (int i = 0; i < n; ++i) {
-                // Skip the ends: corners are often rounded or occluded.
-                const float t = 0.08f + 0.84f * (i + 0.5f) / n;
-                const int x = static_cast<int>(a.x + (b.x - a.x) * t + 0.5f);
-                const int y = static_cast<int>(a.y + (b.y - a.y) * t + 0.5f);
-                bool hit = false;
-                for (int dy = -2; dy <= 2 && !hit; ++dy)
-                    for (int dx = -2; dx <= 2 && !hit; ++dx) {
-                        const int xx = x + dx, yy = y + dy;
-                        if (xx < 1 || yy < 1 || xx >= w - 1 || yy >= h - 1 || !edges.at(xx, yy)) continue;
-                        const int gx = (g.at(xx + 1, yy - 1) + 2 * g.at(xx + 1, yy) + g.at(xx + 1, yy + 1)) -
-                                       (g.at(xx - 1, yy - 1) + 2 * g.at(xx - 1, yy) + g.at(xx - 1, yy + 1));
-                        const int gy = (g.at(xx - 1, yy + 1) + 2 * g.at(xx, yy + 1) + g.at(xx + 1, yy + 1)) -
-                                       (g.at(xx - 1, yy - 1) + 2 * g.at(xx, yy - 1) + g.at(xx + 1, yy - 1));
-                        const float gl = std::hypot(static_cast<float>(gx), static_cast<float>(gy));
-                        if (gl < 1) continue;
-                        if (std::fabs(gx * nx + gy * ny) / gl >= cos_tol) hit = true;
-                    }
-                hits += hit;
-            }
-            frac = static_cast<float>(hits) / n;
-            // The page side must separate two different brightness levels
-            // with the same sign along its length (paper vs table), which
-            // random texture does not.
-            const float cx = (q.p[0].x + q.p[1].x + q.p[2].x + q.p[3].x) / 4;
-            const float cy = (q.p[0].y + q.p[1].y + q.p[2].y + q.p[3].y) / 4;
-            const float mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
-            const float inward = ((cx - mx) * nx + (cy - my) * ny) >= 0 ? 1.0f : -1.0f;
-            int pos = 0, neg = 0;
-            const int samples = 24;
-            for (int i = 0; i < samples; ++i) {
-                const float t = 0.1f + 0.8f * (i + 0.5f) / samples;
-                const float px = a.x + (b.x - a.x) * t, py = a.y + (b.y - a.y) * t;
-                const int ix = static_cast<int>(px + inward * nx * 4 + 0.5f), iy = static_cast<int>(py + inward * ny * 4 + 0.5f);
-                const int ox = static_cast<int>(px - inward * nx * 4 + 0.5f), oy = static_cast<int>(py - inward * ny * 4 + 0.5f);
-                if (ix < 0 || iy < 0 || ix >= w || iy >= h || ox < 0 || oy < 0 || ox >= w || oy >= h) continue;
-                const int d = static_cast<int>(g.at(ix, iy)) - static_cast<int>(g.at(ox, oy));
-                if (d >= 6) ++pos;
-                else if (d <= -6) ++neg;
-            }
-            const float consistent = static_cast<float>(std::max(pos, neg)) / samples;
-            frac = std::min(frac, consistent);
+        on_border[s] = (a.x <= border && b.x <= border) || (a.y <= border && b.y <= border) ||
+                       (a.x >= w - 1 - border && b.x >= w - 1 - border) ||
+                       (a.y >= h - 1 - border && b.y >= h - 1 - border);
+        frac[s] = 1;
+        if (on_border[s]) {
+            ++border_sides;
+            continue;
         }
-        worst = std::min(worst, frac);
-        total += frac;
+        const float len = std::max(1e-3f, std::hypot(b.x - a.x, b.y - a.y));
+        const float nx = -(b.y - a.y) / len, ny = (b.x - a.x) / len;  // side normal
+        const int n = 48;
+        int hits = 0, valid = 0;
+        int third_hits[3] = {0, 0, 0}, third_valid[3] = {0, 0, 0};
+        for (int i = 0; i < n; ++i) {
+            // Skip the ends: corners are often rounded or occluded.
+            const float t = 0.08f + 0.84f * (i + 0.5f) / n;
+            const int x = static_cast<int>(a.x + (b.x - a.x) * t + 0.5f);
+            const int y = static_cast<int>(a.y + (b.y - a.y) * t + 0.5f);
+            // Points beyond the photo say nothing either way (a page corner
+            // just outside the frame).
+            if (x < 2 || y < 2 || x >= w - 2 || y >= h - 2) continue;
+            ++valid;
+            ++third_valid[i * 3 / n];
+            bool hit = false;
+            for (int dy = -2; dy <= 2 && !hit; ++dy)
+                for (int dx = -2; dx <= 2 && !hit; ++dx) {
+                    const int xx = x + dx, yy = y + dy;
+                    if (xx < 1 || yy < 1 || xx >= w - 1 || yy >= h - 1 || !edges.at(xx, yy)) continue;
+                    const int gx = (g.at(xx + 1, yy - 1) + 2 * g.at(xx + 1, yy) + g.at(xx + 1, yy + 1)) -
+                                   (g.at(xx - 1, yy - 1) + 2 * g.at(xx - 1, yy) + g.at(xx - 1, yy + 1));
+                    const int gy = (g.at(xx - 1, yy + 1) + 2 * g.at(xx, yy + 1) + g.at(xx + 1, yy + 1)) -
+                                   (g.at(xx - 1, yy - 1) + 2 * g.at(xx, yy - 1) + g.at(xx + 1, yy - 1));
+                    const float gl = std::hypot(static_cast<float>(gx), static_cast<float>(gy));
+                    if (gl < 1) continue;
+                    if (std::fabs(gx * nx + gy * ny) / gl >= cos_tol) hit = true;
+                }
+            hits += hit;
+            third_hits[i * 3 / n] += hit;
+        }
+        if (valid < n / 3) {
+            // Mostly outside the photo: the page runs out of the frame here.
+            on_border[s] = true;
+            ++border_sides;
+            continue;
+        }
+        float f = static_cast<float>(hits) / valid;
+        // Every third of the side needs some edge: a side that runs on past
+        // the page corner across the table is not a page side. A little
+        // slack keeps a thumb over one part of the edge acceptable.
+        float third_min = 1;
+        for (int k = 0; k < 3; ++k)
+            if (third_valid[k] >= 4) third_min = std::min(third_min, static_cast<float>(third_hits[k]) / third_valid[k]);
+        f = std::min(f, third_min + 0.35f);
+        // The page side must separate two different brightness levels with
+        // the same sign along its length (paper vs table), which random
+        // texture does not. Paper is the brighter one: that rejects blocks
+        // of text, tables and photos printed on the page, whose inside is
+        // darker than the margin around them.
+        const float mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+        const float inward = ((cx - mx) * nx + (cy - my) * ny) >= 0 ? 1.0f : -1.0f;
+        int pos = 0, judged = 0;
+        const int samples = 24;
+        for (int i = 0; i < samples; ++i) {
+            const float t = 0.1f + 0.8f * (i + 0.5f) / samples;
+            const float px = a.x + (b.x - a.x) * t, py = a.y + (b.y - a.y) * t;
+            // Two distances: a ruled line or a row of print next to the side
+            // darkens one sample, a real background darkens both.
+            bool brighter = true;
+            int inside = -1;
+            for (const float dist : {4.0f, 9.0f}) {
+                const int ix = static_cast<int>(px + inward * nx * dist + 0.5f), iy = static_cast<int>(py + inward * ny * dist + 0.5f);
+                const int ox = static_cast<int>(px - inward * nx * dist + 0.5f), oy = static_cast<int>(py - inward * ny * dist + 0.5f);
+                if (ix < 0 || iy < 0 || ix >= w || iy >= h || ox < 0 || oy < 0 || ox >= w || oy >= h) {
+                    // Outside the frame: judge by the nearer pair alone.
+                    if (dist > 4.0f) break;
+                    brighter = false;
+                    break;
+                }
+                const int d = static_cast<int>(g.at(ix, iy)) - static_cast<int>(g.at(ox, oy));
+                if (d < 6) brighter = false;
+                if (inside < 0) {
+                    inside = g.at(ix, iy);
+                    back_sum += g.at(ox, oy);
+                    ++back_n;
+                }
+            }
+            if (inside < 0) continue;
+            ++judged;
+            if (brighter) ++pos;
+            paper_sum += inside;
+            ++paper_n;
+        }
+        f = std::min(f, judged ? static_cast<float>(pos) / judged : 0.0f);
+        frac[s] = f;
+    }
+    // A side on the frame edge has no visible edge to check. Instead the
+    // strip along it must look like the paper seen inside the real sides:
+    // if it crosses the table, the page does not really run out of the photo.
+    if (border_sides > 0 && border_sides <= 2) {
+        const float paper = paper_n ? static_cast<float>(paper_sum / paper_n) : 0.0f;
+        const float back = back_n ? static_cast<float>(back_sum / back_n) : 0.0f;
+        const float level = (paper + back) / 2;
+        for (int s = 0; s < 4; ++s) {
+            if (!on_border[s]) continue;
+            const PointF a = q.p[s], b = q.p[(s + 1) % 4];
+            const int samples = 32;
+            int ok = 0;
+            for (int i = 0; i < samples; ++i) {
+                const float t = 0.05f + 0.9f * (i + 0.5f) / samples;
+                const float px = a.x + (b.x - a.x) * t, py = a.y + (b.y - a.y) * t;
+                const float dx = cx - px, dy = cy - py;
+                const float dl = std::max(1e-3f, std::hypot(dx, dy));
+                // A few depths towards the centre: a line of print crossing
+                // the strip darkens one of them, the table darkens all.
+                int brightest = 0;
+                for (const float depth : {3.0f, 6.0f, 10.0f}) {
+                    const int ix = std::clamp(static_cast<int>(px + depth * dx / dl + 0.5f), 0, w - 1);
+                    const int iy = std::clamp(static_cast<int>(py + depth * dy / dl + 0.5f), 0, h - 1);
+                    brightest = std::max(brightest, static_cast<int>(g.at(ix, iy)));
+                }
+                if (brightest >= level) ++ok;
+            }
+            frac[s] = static_cast<float>(ok) / samples >= 0.85f ? 1.0f : 0.0f;
+        }
+    }
+    float total = 0, worst = 1;
+    for (float f : frac) {
+        total += f;
+        worst = std::min(worst, f);
     }
     *min_side = worst;
     *mean = total / 4;
@@ -318,7 +397,7 @@ Candidate best_from_lines(const Image& thin, const EdgeMaps& maps, const DetectO
     const int min_votes = std::max(12, std::min(w, h) / 6);
     auto peaks = [&](bool vertical_family) {
         std::vector<Line> out;
-        for (int iter = 0; iter < 14; ++iter) {
+        for (int iter = 0; iter < 16; ++iter) {
             int best_v = min_votes - 1, bt = -1, br = -1;
             for (int t = 0; t < n_theta; ++t) {
                 const bool is_vert = t < n_theta / 4 || t >= 3 * n_theta / 4;
@@ -343,8 +422,15 @@ Candidate best_from_lines(const Image& thin, const EdgeMaps& maps, const DetectO
         }
         return out;
     };
-    const std::vector<Line> vert = peaks(true);
-    const std::vector<Line> horiz = peaks(false);
+    std::vector<Line> vert = peaks(true);
+    std::vector<Line> horiz = peaks(false);
+    // The frame edges are candidate sides too: a page that runs out of the
+    // photo (a long receipt, a sheet held close) has no edge there. At most
+    // two sides may lie on the frame (see edge_support).
+    vert.push_back({0.0f, 0.0f, 0});
+    vert.push_back({0.0f, static_cast<float>(w - 1), 0});
+    horiz.push_back({3.14159265f / 2, 0.0f, 0});
+    horiz.push_back({3.14159265f / 2, static_cast<float>(h - 1), 0});
     const double frame_area = static_cast<double>(w) * h;
     const float margin = 0.08f * std::max(w, h);
     // Geometry first (cheap), then edge checks from the largest quad down,
@@ -398,11 +484,29 @@ DetectResult detect_document(const Image& img, const DetectOptions& opt) {
     // A few cheap passes. Text inside the page has the strongest gradients,
     // so lenient passes are needed for faint page borders; heavier blur and
     // stricter passes silence textured tables and carpets.
-    struct Pass { float sigma, strictness; };
-    const Pass passes[] = {{1.4f, 1.0f}, {2.0f, 0.5f}, {2.0f, 0.3f}, {2.5f, 1.8f}};
+    //
+    // Colour photos also get passes on the darkest channel of each pixel.
+    // White paper is bright in all three channels; wood, cardboard and
+    // coloured cloth are dark in at least one (usually blue), so a page that
+    // is nearly as bright as the table in gray stands out clearly there.
+    Image minc;
+    if (small.channels >= 3) {
+        minc = Image(small.width, small.height, 1);
+        const size_t n = static_cast<size_t>(small.width) * small.height;
+        for (size_t i = 0; i < n; ++i) {
+            const uint8_t* px = &small.data[i * small.channels];
+            minc.data[i] = std::min(px[0], std::min(px[1], px[2]));
+        }
+    }
+    struct Pass { const Image* src; float sigma, strictness; };
+    std::vector<Pass> passes = {{&gray, 1.4f, 1.0f}, {&gray, 2.0f, 0.5f}, {&gray, 2.0f, 0.3f}, {&gray, 2.5f, 1.8f}};
+    if (!minc.empty()) {
+        passes.push_back({&minc, 1.4f, 1.0f});
+        passes.push_back({&minc, 2.0f, 0.4f});
+    }
     Candidate best;
     for (const Pass& p : passes) {
-        const Image blurred = gaussian_blur(gray, p.sigma);
+        const Image blurred = gaussian_blur(*p.src, p.sigma);
         const Image thin = canny_auto(blurred, p.strictness);
         const Image edges = dilate(thin, 1);
         const EdgeMaps maps{&thin, &blurred};

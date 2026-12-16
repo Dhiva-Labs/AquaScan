@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <new>
+#include <vector>
 
 #include "aquascan/detect.h"
 #include "aquascan/geometry.h"
@@ -165,11 +166,22 @@ aq_pdf* aq_pdf_open(const char* path, const char* title, int jpeg_quality) {
 }
 
 int aq_pdf_add_page(aq_pdf* pdf, aq_image_view v, float page_w_pt, float page_h_pt, float dpi) {
-    if (!pdf) return AQ_ERR_ARG;
+    return aq_pdf_add_page_text(pdf, v, page_w_pt, page_h_pt, dpi, nullptr, 0);
+}
+
+int aq_pdf_add_page_text(aq_pdf* pdf, aq_image_view v, float page_w_pt, float page_h_pt, float dpi,
+                         const aq_text_item* items, int count) {
+    if (!pdf || count < 0 || (count > 0 && !items)) return AQ_ERR_ARG;
     aq::Image img;
     if (!import(v, &img)) return AQ_ERR_ARG;
+    std::vector<aq::TextItem> text;
+    text.reserve(static_cast<size_t>(count));
+    for (int i = 0; i < count; ++i) {
+        if (!items[i].text_utf8) continue;
+        text.push_back({items[i].text_utf8, items[i].x0, items[i].y0, items[i].x1, items[i].y1});
+    }
     aq::PageSize size{page_w_pt, page_h_pt, dpi};
-    return pdf->writer.add_page(img, size) ? AQ_OK : AQ_ERR_IO;
+    return pdf->writer.add_page(img, size, text) ? AQ_OK : AQ_ERR_IO;
 }
 
 int aq_pdf_close(aq_pdf* pdf) {

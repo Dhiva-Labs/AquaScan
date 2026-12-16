@@ -27,7 +27,10 @@ internal object NativeBridge {
 
     @JvmStatic external fun pdfOpen(path: String, title: String?, quality: Int): Long
 
-    @JvmStatic external fun pdfAddPage(handle: Long, px: ByteArray, w: Int, h: Int, ch: Int, stride: Int, pw: Float, ph: Float, dpi: Float)
+    @JvmStatic external fun pdfAddPage(
+        handle: Long, px: ByteArray, w: Int, h: Int, ch: Int, stride: Int, pw: Float, ph: Float, dpi: Float,
+        texts: Array<String>?, boxes: FloatArray?,
+    )
 
     @JvmStatic external fun pdfClose(handle: Long)
 }
@@ -67,11 +70,17 @@ class NativeScanEngine : ScanEngine {
         NativePdf(NativeBridge.pdfOpen(path, title, jpegQuality))
 
     private class NativePdf(private var handle: Long) : PdfSink {
-        override fun addPage(image: ScanImage, size: PageSize) {
+        override fun addPage(image: ScanImage, size: PageSize, text: List<TextBox>) {
             check(handle != 0L) { "PDF already closed" }
+            val texts = if (text.isEmpty()) null else Array(text.size) { text[it].text }
+            val boxes = if (text.isEmpty()) null else FloatArray(text.size * 4).also { b ->
+                text.forEachIndexed { i, t ->
+                    b[4 * i] = t.x0; b[4 * i + 1] = t.y0; b[4 * i + 2] = t.x1; b[4 * i + 3] = t.y1
+                }
+            }
             NativeBridge.pdfAddPage(
                 handle, image.pixels, image.width, image.height, image.channels, image.stride,
-                size.widthPt, size.heightPt, size.dpi,
+                size.widthPt, size.heightPt, size.dpi, texts, boxes,
             )
         }
 

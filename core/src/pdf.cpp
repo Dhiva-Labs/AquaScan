@@ -39,6 +39,38 @@ std::string pdf_string(const std::string& s) {
     return out;
 }
 
+// UTF-8 to UTF-16 code units. Characters outside the Basic Multilingual
+// Plane (rare in scanned text) and malformed bytes become U+FFFD, because the
+// text font maps each 2-byte code straight to one Unicode character.
+std::vector<uint16_t> utf16_bmp(const std::string& s) {
+    std::vector<uint16_t> out;
+    size_t i = 0;
+    const size_t n = s.size();
+    auto cont = [&](size_t k) { return k < n && (static_cast<unsigned char>(s[k]) & 0xC0) == 0x80; };
+    while (i < n) {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        uint32_t cp = 0xFFFD;
+        size_t len = 1;
+        if (c < 0x80) {
+            cp = c;
+        } else if ((c & 0xE0) == 0xC0 && cont(i + 1)) {
+            cp = ((c & 0x1Fu) << 6) | (static_cast<unsigned char>(s[i + 1]) & 0x3Fu);
+            len = 2;
+            if (cp < 0x80) cp = 0xFFFD;
+        } else if ((c & 0xF0) == 0xE0 && cont(i + 1) && cont(i + 2)) {
+            cp = ((c & 0x0Fu) << 12) | ((static_cast<unsigned char>(s[i + 1]) & 0x3Fu) << 6) |
+                 (static_cast<unsigned char>(s[i + 2]) & 0x3Fu);
+            len = 3;
+            if (cp < 0x800 || (cp >= 0xD800 && cp <= 0xDFFF)) cp = 0xFFFD;
+        } else if ((c & 0xF8) == 0xF0 && cont(i + 1) && cont(i + 2) && cont(i + 3)) {
+            len = 4;  // outside the BMP
+        }
+        out.push_back(static_cast<uint16_t>(cp));
+        i += len;
+    }
+    return out;
+}
+
 }  // namespace
 
 PdfWriter::~PdfWriter() {
@@ -167,7 +199,55 @@ bool PdfWriter::write_jpeg_stream(int id, const Image& img) {
     return true;
 }
 
-bool PdfWriter::add_page(const Image& img, const PageSize& size) {
+void PdfWriter::write_raw(const std::string& s) {
+    std::fwrite(s.data(), 1, s.size(), f_);
+    pos_ += static_cast<long long>(s.size());
+}
+
+// A Type0 font for invisible text: 2-byte codes are Unicode code units
+// (Identity-H), every glyph is half an em wide, and ToUnicode maps codes back
+// to the same Unicode values so text extraction, search and copy work in any
+// script. The font is not embedded and never drawn (render mode 3).
+int PdfWriter::text_font() {
+    if (font_id_) return font_id_;
+    font_id_ = new_object();
+    const int cid_id = new_object(), desc_id = new_object(), cmap_id = new_object();
+    begin_object(font_id_);
+    printf_out("<< /Type /Font /Subtype /Type0 /BaseFont /AquaScanText /Encoding /Identity-H "
+               "/DescendantFonts [%d 0 R] /ToUnicode %d 0 R >>\nendobj\n", cid_id, cmap_id);
+    begin_object(cid_id);
+    printf_out("<< /Type /Font /Subtype /CIDFontType2 /BaseFont /AquaScanText "
+               "/CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> "
+               "/FontDescriptor %d 0 R /DW 500 /CIDToGIDMap /Identity >>\nendobj\n", desc_id);
+    begin_object(desc_id);
+    printf_out("<< /Type /FontDescriptor /FontName /AquaScanText /Flags 4 /FontBBox [0 0 500 1000] "
+               "/ItalicAngle 0 /Ascent 1000 /Descent 0 /CapHeight 1000 /StemV 80 >>\nendobj\n");
+    std::string cmap =
+        "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n"
+        "/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n"
+        "/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n"
+        "1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n";
+    // bfrange entries may only differ in the last byte: one per high byte.
+    char buf[64];
+    for (int block = 0; block < 256; block += 100) {
+        const int count = std::min(100, 256 - block);
+        std::snprintf(buf, sizeof buf, "%d beginbfrange\n", count);
+        cmap += buf;
+        for (int hi = block; hi < block + count; ++hi) {
+            std::snprintf(buf, sizeof buf, "<%02X00> <%02XFF> <%02X00>\n", hi, hi, hi);
+            cmap += buf;
+        }
+        cmap += "endbfrange\n";
+    }
+    cmap += "endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n";
+    begin_object(cmap_id);
+    printf_out("<< /Length %zu >>\nstream\n", cmap.size());
+    write_raw(cmap);
+    printf_out("\nendstream\nendobj\n");
+    return font_id_;
+}
+
+bool PdfWriter::add_page(const Image& img, const PageSize& size, const std::vector<TextItem>& text) {
     if (!f_) return fail("not open");
     if (img.empty() || (img.channels != 1 && img.channels != 3)) return fail("unsupported image");
 
@@ -191,17 +271,48 @@ bool PdfWriter::add_page(const Image& img, const PageSize& size) {
                                                         : write_jpeg_stream(img_id, img);
     if (!ok) return false;
 
-    char content[256];
-    const int clen = std::snprintf(content, sizeof content, "q %.3f 0 0 %.3f %.3f %.3f cm /Im0 Do Q", iw, ih, ox, oy);
+    char buf[256];
+    std::snprintf(buf, sizeof buf, "q %.3f 0 0 %.3f %.3f %.3f cm /Im0 Do Q\n", iw, ih, ox, oy);
+    std::string content = buf;
+
+    // Invisible text layer: each line sits on its box's bottom edge, one em
+    // tall, stretched with Tz to the box width, so selection matches the scan.
+    const float sx = iw / img.width, sy = ih / img.height;
+    bool has_text = false;
+    for (const TextItem& t : text) {
+        const std::vector<uint16_t> codes = utf16_bmp(t.utf8);
+        const float w = (t.x1 - t.x0) * sx, h = (t.y1 - t.y0) * sy;
+        if (codes.empty() || w <= 0.5f || h <= 0.5f) continue;
+        if (!has_text) {
+            content += "BT 3 Tr\n";
+            has_text = true;
+        }
+        const float x = ox + t.x0 * sx;
+        const float y = oy + ih - t.y1 * sy;
+        const float tz = 100.0f * w / (static_cast<float>(codes.size()) * 0.5f * h);
+        std::snprintf(buf, sizeof buf, "/F0 %.2f Tf %.2f Tz 1 0 0 1 %.2f %.2f Tm <", h, tz, x, y);
+        content += buf;
+        for (uint16_t c : codes) {
+            std::snprintf(buf, sizeof buf, "%04X", c);
+            content += buf;
+        }
+        content += "> Tj\n";
+    }
+    if (has_text) content += "ET\n";
+    const int font_id = has_text ? text_font() : 0;
+
     const int content_id = new_object();
     begin_object(content_id);
-    printf_out("<< /Length %d >>\nstream\n%s\nendstream\nendobj\n", clen, content);
+    printf_out("<< /Length %zu >>\nstream\n", content.size());
+    write_raw(content);
+    printf_out("endstream\nendobj\n");
 
     const int page_id = new_object();
     begin_object(page_id);
-    printf_out("<< /Type /Page /Parent %d 0 R /MediaBox [0 0 %.3f %.3f] "
-               "/Resources << /XObject << /Im0 %d 0 R >> >> /Contents %d 0 R >>\nendobj\n",
-               pages_id_, pw, ph, img_id, content_id);
+    printf_out("<< /Type /Page /Parent %d 0 R /MediaBox [0 0 %.3f %.3f] /Resources << /XObject << /Im0 %d 0 R >>",
+               pages_id_, pw, ph, img_id);
+    if (font_id) printf_out(" /Font << /F0 %d 0 R >>", font_id);
+    printf_out(" >> /Contents %d 0 R >>\nendobj\n", content_id);
     page_ids_.push_back(page_id);
     if (std::ferror(f_)) return fail("write error");
     return true;

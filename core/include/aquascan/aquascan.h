@@ -87,6 +87,15 @@ typedef struct aq_pdf aq_pdf;
 AQ_API aq_pdf* aq_pdf_open(const char* path_utf8, const char* title_utf8, int jpeg_quality);
 /* page_w_pt/page_h_pt <= 0 sizes the page from the image at `dpi`. */
 AQ_API int aq_pdf_add_page(aq_pdf* pdf, aq_image_view img, float page_w_pt, float page_h_pt, float dpi);
+/* One line of recognised text in image pixels (origin top-left). */
+typedef struct {
+    const char* text_utf8;
+    float x0, y0, x1, y1;
+} aq_text_item;
+/* Like aq_pdf_add_page, plus an invisible text layer that makes the page
+ * searchable and its text selectable. items may be NULL when count is 0. */
+AQ_API int aq_pdf_add_page_text(aq_pdf* pdf, aq_image_view img, float page_w_pt, float page_h_pt, float dpi,
+                                const aq_text_item* items, int count);
 /* Finishes the file and frees the handle, also on error. */
 AQ_API int aq_pdf_close(aq_pdf* pdf);
 

@@ -88,7 +88,7 @@ class NativeScanEngineTest {
     @Test
     fun documentExportsToPdf() {
         val original = photo()
-        val quad = assertNotNull(engine.detect(original)).quad
+        val quad = assertNotNull(engine.detect(original)).quad.toRelative(original.width, original.height)
         val doc = ScanDocument("Lab record")
         doc.add(Page("1", "a", PageEdit(crop = quad, filter = ScanFilter.BLACK_WHITE)))
         doc.add(Page("2", "a", PageEdit(crop = quad, rotation = 1, filter = ScanFilter.ENHANCE)))
@@ -112,7 +112,7 @@ class NativeScanEngineTest {
 
     @Test
     fun renderAppliesRotation() {
-        val img = engine.render(photo(), PageEdit(crop = truth, rotation = 1, filter = ScanFilter.ORIGINAL))
+        val img = engine.render(photo(), PageEdit(crop = truth.toRelative(1600, 1200), rotation = 1, filter = ScanFilter.ORIGINAL))
         assertTrue(img.height > img.width, "page should be portrait after one turn: $img")
     }
 

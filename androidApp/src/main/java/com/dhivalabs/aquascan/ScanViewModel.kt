@@ -1,0 +1,378 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package com.dhivalabs.aquascan
+
+import android.app.ActivityManager
+import android.app.Application
+import android.graphics.Bitmap
+import android.net.Uri
+import android.util.LruCache
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.dhivalabs.aquascan.core.NativeScanEngine
+import com.dhivalabs.aquascan.core.Page
+import com.dhivalabs.aquascan.core.PageEdit
+import com.dhivalabs.aquascan.core.PageSize
+import com.dhivalabs.aquascan.core.Quad
+import com.dhivalabs.aquascan.core.ScanDocument
+import com.dhivalabs.aquascan.core.ScanImage
+import com.dhivalabs.aquascan.core.exportPdf
+import com.dhivalabs.aquascan.core.render
+import com.dhivalabs.aquascan.core.ocr.OcrLanguage
+import com.dhivalabs.aquascan.data.Images
+import com.dhivalabs.aquascan.data.Ocr
+import com.dhivalabs.aquascan.data.Storage
+import com.dhivalabs.aquascan.data.toBitmap
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.UUID
+
+sealed interface Screen {
+    data object Library : Screen
+    data object Camera : Screen
+    data object Review : Screen
+    data class Crop(val pageId: String) : Screen
+    data object Text : Screen
+}
+
+enum class Quality(val jpeg: Int) { SMALL(60), BALANCED(78), HIGH(90) }
+
+class ScanViewModel(app: Application) : AndroidViewModel(app) {
+    val engine = NativeScanEngine()
+    val storage = Storage(app.filesDir)
+
+    /** Low-memory phones get smaller working images. */
+    private val maxPixels: Long = run {
+        val am = app.getSystemService(ActivityManager::class.java)
+        if (am.isLowRamDevice || am.memoryClass < 256) 8_000_000L else 12_000_000L
+    }
+
+    var screen by mutableStateOf<Screen>(Screen.Library)
+        private set
+    private val backStack = ArrayDeque<Screen>()
+
+    var document = newDocument()
+        private set
+
+    /** Bumped after every change to [document], so Compose redraws. */
+    var revision by mutableIntStateOf(0)
+        private set
+
+    val selection = mutableStateListOf<String>()
+    val documents = mutableStateListOf<File>()
+
+    var busyMessage by mutableStateOf<String?>(null)
+        private set
+    var lastExport by mutableStateOf<File?>(null)
+
+    // Rendered thumbnails keyed by page id + edit; about 24 MB at most.
+    private val thumbs = object : LruCache<String, Bitmap>(24 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap) = value.byteCount
+    }
+    private val renderLock = Mutex()
+
+    // Text recognition --------------------------------------------------------
+
+    private val ocr = Ocr(app, engine)
+    private val prefs = app.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE)
+
+    /** OCR languages bundled in this build; empty when the build has no models. */
+    val ocrLanguages: List<OcrLanguage> = ocr.availableLanguages()
+
+    var ocrLanguage by mutableStateOf(
+        OcrLanguage.entries.firstOrNull { it.code == prefs.getString("ocr_language", null) && it in ocrLanguages }
+            ?: ocrLanguages.firstOrNull() ?: OcrLanguage.ENGLISH,
+    )
+        private set
+
+    fun chooseOcrLanguage(lang: OcrLanguage) {
+        ocrLanguage = lang
+        prefs.edit().putString("ocr_language", lang.code).apply()
+    }
+
+    /** Text read from the pages last sent to the Text screen; the user may edit it. */
+    var recognizedText by mutableStateOf("")
+
+    init {
+        refreshLibrary()
+    }
+
+    // Navigation -------------------------------------------------------------
+
+    fun go(next: Screen) {
+        backStack.addLast(screen)
+        screen = next
+    }
+
+    /** Returns false when there is nowhere to go back to (the activity should close). */
+    fun back(): Boolean {
+        val prev = backStack.removeLastOrNull() ?: return false
+        screen = prev
+        return true
+    }
+
+    private fun resetTo(s: Screen) {
+        backStack.clear()
+        screen = s
+    }
+
+    /** Leaves the camera for the page review, without stacking a second review screen. */
+    fun finishCamera() {
+        if (backStack.lastOrNull() == Screen.Review) back() else screen = Screen.Review
+    }
+
+    fun startScan() {
+        if (document.size == 0) document = newDocument()
+        go(Screen.Camera)
+    }
+
+    // Library ----------------------------------------------------------------
+
+    fun refreshLibrary() {
+        documents.clear()
+        documents.addAll(storage.listDocuments())
+    }
+
+    fun deleteDocument(f: File) {
+        f.delete()
+        refreshLibrary()
+    }
+
+    fun copyToUri(f: File, uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            getApplication<Application>().contentResolver.openOutputStream(uri)?.use { out ->
+                f.inputStream().use { it.copyTo(out) }
+            }
+        }
+    }
+
+    // Building a scan ----------------------------------------------------------
+
+    fun mutate(block: ScanDocument.() -> Unit) {
+        document.block()
+        revision++
+    }
+
+    private val addLock = Mutex()
+
+    /**
+     * Adds a captured or imported original. The page outline is found first
+     * (on a small copy, off the main thread), so the auto crop is part of the
+     * page from the start rather than an undoable step. Pages keep capture order.
+     */
+    fun addOriginal(file: File) {
+        viewModelScope.launch {
+            addLock.withLock {
+                val edit = withContext(Dispatchers.Default) { runCatching { autoEdit(file) }.getOrNull() } ?: PageEdit()
+                mutate { add(Page(UUID.randomUUID().toString(), file.name, edit)) }
+            }
+        }
+    }
+
+    /** Relative page outline of an original, or null when none is visible. */
+    fun detectCrop(file: File): Quad? {
+        val d = Images.decode(file, 1_000_000L, engine) ?: return null
+        return engine.detect(d.image)?.quad?.toRelative(d.image.width, d.image.height)
+    }
+
+    /**
+     * The automatic edit for a new photo: page outline, and the quarter turns
+     * that make the page upright (sideways or upside-down shots).
+     */
+    private fun autoEdit(file: File): PageEdit {
+        val d = Images.decode(file, 1_000_000L, engine) ?: return PageEdit()
+        val img = d.image
+        val crop = engine.detect(img)?.quad?.toRelative(img.width, img.height)
+        val turns = runCatching {
+            val page = crop?.let { engine.warp(img, it.toPixels(img.width, img.height)) } ?: img
+            ocr.orientation()?.correction(page) ?: 0
+        }.getOrDefault(0)
+        return PageEdit(crop = crop, rotation = turns)
+    }
+
+    override fun onCleared() {
+        ocr.releaseOrientation()
+        super.onCleared()
+    }
+
+    fun importUris(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        if (document.size == 0) document = newDocument()
+        viewModelScope.launch {
+            busyMessage = ""
+            for (uri in uris) {
+                val f = withContext(Dispatchers.IO) {
+                    val dest = storage.newOriginal()
+                    getApplication<Application>().contentResolver.openInputStream(uri)?.use { input ->
+                        dest.outputStream().use { input.copyTo(it) }
+                    } ?: return@withContext null
+                    dest
+                }
+                if (f != null) addOriginal(f)
+            }
+            busyMessage = null
+            if (screen != Screen.Review) go(Screen.Review)
+        }
+    }
+
+    fun toggleSelect(id: String) {
+        if (!selection.remove(id)) selection.add(id)
+    }
+
+    /** Pages an edit applies to: the selection, or every page when nothing is selected. */
+    fun targets(): Set<String> = if (selection.isEmpty()) document.pages.map { it.id }.toSet() else selection.toSet()
+
+    fun moveSelected(delta: Int) {
+        val ids = selection.toSet()
+        if (ids.isEmpty()) return
+        val indices = document.pages.withIndex().filter { it.value.id in ids }.map { it.index }
+        val first = indices.minOrNull() ?: return
+        val rest = document.size - ids.size
+        mutate { moveAll(ids, (first + delta).coerceIn(0, rest)) }
+    }
+
+    fun deleteSelected() {
+        val ids = selection.toSet()
+        mutate { remove(ids) }
+        selection.clear()
+    }
+
+    fun duplicateSelected() {
+        val ids = selection.toList()
+        mutate { ids.forEach { duplicate(it, UUID.randomUUID().toString()) } }
+    }
+
+    fun discardScan() {
+        storage.deleteOriginals(document.pages.map { it.sourceKey })
+        document = newDocument()
+        selection.clear()
+        thumbs.evictAll()
+        revision++
+        resetTo(Screen.Library)
+    }
+
+    // Rendering --------------------------------------------------------------
+
+    fun thumbKey(p: Page) = "${p.id}:${p.sourceKey}:${p.edit.hashCode()}"
+
+    fun cachedThumb(p: Page): Bitmap? = thumbs.get(thumbKey(p))
+
+    suspend fun thumbnail(p: Page): Bitmap? = withContext(Dispatchers.Default) {
+        thumbs.get(thumbKey(p))?.let { return@withContext it }
+        renderLock.withLock {
+            val d = Images.decode(storage.original(p.sourceKey), 700_000L, engine) ?: return@withLock null
+            val bmp = engine.render(d.image, p.edit).toBitmap()
+            thumbs.put(thumbKey(p), bmp)
+            bmp
+        }
+    }
+
+    /**
+     * Reads the text of the selected pages (or all pages) in page order and
+     * opens the Text screen. Runs entirely on the phone.
+     */
+    fun readText(onError: (String) -> Unit) {
+        val ids = targets()
+        val pages = document.pages.filter { it.id in ids }
+        if (pages.isEmpty() || ocrLanguages.isEmpty()) return
+        val app = getApplication<Application>()
+        val lang = ocrLanguage
+        viewModelScope.launch {
+            busyMessage = app.getString(R.string.reading_text, 0, pages.size)
+            val result = withContext(Dispatchers.Default) {
+                runCatching {
+                    ocr.open(lang).use { session ->
+                        pages.mapIndexed { i, page ->
+                            val original = Images.decode(storage.original(page.sourceKey), maxPixels, engine)?.image
+                                ?: error("cannot read photo")
+                            val text = session.read(engine.render(original, page.edit)).text
+                            busyMessage = app.getString(R.string.reading_text, i + 1, pages.size)
+                            text
+                        }
+                    }
+                }
+            }
+            busyMessage = null
+            result.onSuccess { texts ->
+                recognizedText = texts.joinToString("\n\n").trim()
+                if (screen != Screen.Text) go(Screen.Text)
+            }.onFailure { onError(it.message ?: it.toString()) }
+        }
+    }
+
+    fun saveTextToUri(text: String, uri: Uri, onDone: (Boolean) -> Unit) {
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                runCatching {
+                    getApplication<Application>().contentResolver.openOutputStream(uri)?.use {
+                        it.write(text.toByteArray(Charsets.UTF_8))
+                    } ?: error("cannot open file")
+                }.isSuccess
+            }
+            onDone(ok)
+        }
+    }
+
+    // Export -----------------------------------------------------------------
+
+    fun export(title: String, size: PageSize, quality: Quality, searchable: Boolean, onDone: (File?) -> Unit) {
+        val doc = document
+        if (doc.size == 0) return
+        doc.rename(title)
+        viewModelScope.launch {
+            val app = getApplication<Application>()
+            val out = storage.newDocument(title)
+            val result = withContext(Dispatchers.Default) {
+                runCatching {
+                    val session = if (searchable && ocrLanguages.isNotEmpty()) ocr.open(ocrLanguage) else null
+                    session.use {
+                        engine.exportPdf(
+                            doc, out.path,
+                            loadOriginal = { key ->
+                                // Full quality, capped for memory.
+                                Images.decode(storage.original(key), maxPixels, engine)?.image ?: error("cannot read photo")
+                            },
+                            pageSize = size,
+                            jpegQuality = quality.jpeg,
+                            pageText = session?.let { s -> { image: ScanImage -> s.read(image).toTextBoxes() } },
+                            onProgress = { done, total ->
+                                busyMessage = app.getString(R.string.exporting, done, total)
+                            },
+                        )
+                    }
+                }
+            }
+            busyMessage = null
+            result.onSuccess {
+                storage.deleteOriginals(doc.pages.map { it.sourceKey })
+                document = newDocument()
+                selection.clear()
+                thumbs.evictAll()
+                revision++
+                refreshLibrary()
+                lastExport = out
+                resetTo(Screen.Library)
+                onDone(out)
+            }.onFailure {
+                out.delete()
+                onDone(null)
+            }
+        }
+    }
+
+    private fun newDocument(): ScanDocument {
+        val name = SimpleDateFormat("'Scan' yyyy-MM-dd HH.mm", Locale.getDefault()).format(Date())
+        return ScanDocument(name)
+    }
+}

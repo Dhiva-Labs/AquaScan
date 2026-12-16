@@ -1,0 +1,93 @@
+name: android
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v4
+      # OCR models: official PaddleOCR releases, converted to ONNX. Cached by
+      # the script's hash, so they are fetched again only when it changes.
+      - name: Cache OCR models
+        id: ocr-cache
+        uses: actions/cache@v4
+        with:
+          path: androidApp/src/main/assets/ocr
+          key: ocr-models-${{ hashFiles('scripts/fetch-ocr-models.py') }}
+      - uses: actions/setup-python@v5
+        if: steps.ocr-cache.outputs.cache-hit != 'true'
+        with:
+          python-version: "3.11"
+      - name: Fetch OCR models
+        if: steps.ocr-cache.outputs.cache-hit != 'true'
+        run: |
+          pip install "paddlepaddle>=3.0,<4" "paddle2onnx==2.1.0" huggingface_hub pyyaml
+          python scripts/fetch-ocr-models.py
+      - name: OCR models in this build
+        run: cat androidApp/src/main/assets/ocr/MODELS.txt && ls -la androidApp/src/main/assets/ocr
+      - name: Fonts for the OCR tests (Tamil, Devanagari)
+        run: sudo apt-get update -q && sudo apt-get install -y -q fonts-noto-core
+      - name: Shared tests (Kotlin + native core over JNI, OCR with real models)
+        run: ./gradlew --stacktrace :shared:desktopTest
+      - name: Report OCR accuracy
+        if: always()
+        run: |
+          grep -ho -E '(orient bgr=[a-z]+ turned=[0-9]+ class=[0-9] p=[0-9.]+|SKIP [a-z]+[^<]*|[a-z]+ character error rate: [0-9.]+|[a-z]+ OCR in [0-9]+ ms)' \
+            shared/build/test-results/desktopTest/*.xml | while read -r line; do echo "::notice title=OCR::$line"; done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shared-test-output
+          path: shared/build/test-output/
+      - name: Build Android app
+        run: ./gradlew --stacktrace :androidApp:assembleDebug :androidApp:assembleRelease
+      - name: Check the app requests no internet access
+        run: |
+          MANIFEST=$(find androidApp/build/intermediates -path '*release*' -name AndroidManifest.xml | grep merged_manifest | head -1)
+          echo "Checking $MANIFEST"
+          grep -o 'uses-permission[^>]*' "$MANIFEST" || true
+          ! grep -q 'android.permission.INTERNET' "$MANIFEST"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aquascan-debug-apk
+          path: androidApp/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+  smoke:
+    # Installs the debug APK on an emulator, opens the app and fails on a crash.
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: aquascan-debug-apk
+          path: apk
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: bash scripts/smoke-test.sh apk
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-test-screens
+          path: smoke/

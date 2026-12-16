@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package com.dhivalabs.aquascan.core
 
-/** Applies a page's edit recipe to its original capture: crop, rotate, filter. */
+/**
+ * Applies a page's edit recipe to its original capture: crop, rotate, filter.
+ * The crop is relative (0..1), so any decoded size of the original works.
+ */
 fun ScanEngine.render(original: ScanImage, edit: PageEdit): ScanImage {
-    var img = edit.crop?.let { warp(original, it) } ?: original
+    var img = edit.crop?.let { warp(original, it.toPixels(original.width, original.height)) } ?: original
     if (edit.rotation != 0) img = rotate(img, edit.rotation)
     if (edit.filter != ScanFilter.ORIGINAL) img = filter(img, edit.filter)
     return img
@@ -33,13 +36,16 @@ fun ScanEngine.exportPdf(
     loadOriginal: (sourceKey: String) -> ScanImage,
     pageSize: PageSize = PageSize.A4,
     jpegQuality: Int = 80,
+    /** When set, reads each rendered page (OCR) and adds a searchable text layer. */
+    pageText: ((ScanImage) -> List<TextBox>)? = null,
     onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
 ) {
     val pages = document.pages
     require(pages.isNotEmpty()) { "document has no pages" }
     openPdf(path, document.title, jpegQuality).use { pdf ->
         pages.forEachIndexed { i, page ->
-            pdf.addPage(render(loadOriginal(page.sourceKey), page.edit), pageSize)
+            val image = render(loadOriginal(page.sourceKey), page.edit)
+            pdf.addPage(image, pageSize, pageText?.invoke(image) ?: emptyList())
             onProgress(i + 1, pages.size)
         }
     }

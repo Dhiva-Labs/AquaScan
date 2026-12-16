@@ -7,6 +7,7 @@ package com.dhivalabs.aquascan.core
  * later without quality loss.
  */
 data class PageEdit(
+    /** Page corners relative to the original (0..1), or null for the whole photo. */
     val crop: Quad? = null,
     /** Clockwise quarter turns, normalised to 0..3. */
     val rotation: Int = 0,
