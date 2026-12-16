@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import com.dhivalabs.aquascan.R
 import com.dhivalabs.aquascan.ScanViewModel
+import com.dhivalabs.aquascan.cloud.CloudSync
 import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -69,7 +70,12 @@ fun LibraryScreen(vm: ScanViewModel) {
     var toDelete by remember { mutableStateOf<File?>(null) }
 
     Scaffold(
-        topBar = { TopAppBar(title = { Text(stringResource(R.string.library_title)) }) },
+        topBar = {
+            TopAppBar(
+                title = { Text(stringResource(R.string.library_title)) },
+                actions = { vm.cloud?.TopBarAction() },
+            )
+        },
         floatingActionButton = {
             ExtendedFloatingActionButton(onClick = { vm.startScan() }) { Text(stringResource(R.string.action_scan)) }
         },
@@ -106,6 +112,7 @@ fun LibraryScreen(vm: ScanViewModel) {
                                 saveToDevice.launch(f.name)
                             },
                             onDelete = { toDelete = f },
+                            cloud = vm.cloud,
                         )
                         HorizontalDivider()
                     }
@@ -138,6 +145,7 @@ private fun DocumentRow(
     onShare: () -> Unit,
     onSave: () -> Unit,
     onDelete: () -> Unit,
+    cloud: CloudSync?,
 ) {
     val ctx = LocalContext.current
     var menu by remember { mutableStateOf(false) }
@@ -160,6 +168,9 @@ private fun DocumentRow(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            cloud?.statusText(file)?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+            }
         }
         TextButton(onClick = onShare) { Text(stringResource(R.string.action_share)) }
         Spacer(Modifier.width(4.dp))
@@ -168,6 +179,9 @@ private fun DocumentRow(
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                 DropdownMenuItem(text = { Text(stringResource(R.string.action_open)) }, onClick = { menu = false; onOpen() })
                 DropdownMenuItem(text = { Text(stringResource(R.string.action_save_to_device)) }, onClick = { menu = false; onSave() })
+                cloud?.let { c ->
+                    DropdownMenuItem(text = { Text(c.uploadActionText()) }, onClick = { menu = false; c.upload(file) })
+                }
                 DropdownMenuItem(text = { Text(stringResource(R.string.action_delete)) }, onClick = { menu = false; onDelete() })
             }
         }

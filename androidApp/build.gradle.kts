@@ -41,6 +41,28 @@ android {
         }
     }
 
+    // Two builds of the same app:
+    //  - offline: no INTERNET permission at all (F-Droid, and the default).
+    //  - cloud:   adds optional upload to the user's own Google Drive.
+    // The Google OAuth client ("Desktop app" type, like CloudDrop's) comes from
+    // the AQUASCAN_GOOGLE_CLIENT_ID/SECRET environment variables or Gradle
+    // properties at build time; without them users can enter their own.
+    flavorDimensions += "network"
+    productFlavors {
+        create("offline") {
+            dimension = "network"
+            isDefault = true
+        }
+        create("cloud") {
+            dimension = "network"
+            fun setting(name: String): String =
+                (providers.gradleProperty(name).orNull ?: System.getenv(name.uppercase().replace('.', '_')) ?: "")
+                    .replace("\\", "").replace("\"", "")
+            buildConfigField("String", "GOOGLE_CLIENT_ID", "\"${setting("aquascan.google_client_id")}\"")
+            buildConfigField("String", "GOOGLE_CLIENT_SECRET", "\"${setting("aquascan.google_client_secret")}\"")
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
@@ -56,6 +78,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     // OCR models are already dense; storing them uncompressed avoids
