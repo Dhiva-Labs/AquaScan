@@ -37,11 +37,11 @@ class PageOrientation(
 
         /**
          * Class -> clockwise quarter turns to fix it. Class k means the page
-         * content is turned k * 90 degrees counter-clockwise, so turning it
-         * k quarter turns clockwise puts it upright. (Checked in
-         * OcrModelTest against pages rotated with the core.)
+         * content is turned k * 90 degrees clockwise, so k quarter turns
+         * counter-clockwise (4 - k clockwise) put it upright. Checked in
+         * OcrModelTest against pages rotated with the core.
          */
-        val CORRECTION = intArrayOf(0, 1, 2, 3)
+        val CORRECTION = intArrayOf(0, 3, 2, 1)
 
         private val MEAN = floatArrayOf(0.485f, 0.456f, 0.406f)
         private val STD = floatArrayOf(0.229f, 0.224f, 0.225f)
