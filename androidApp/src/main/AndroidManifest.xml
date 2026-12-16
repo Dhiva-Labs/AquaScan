@@ -4,6 +4,10 @@
 
     <!-- The only permission. No INTERNET: nothing can leave the device. -->
     <uses-permission android:name="android.permission.CAMERA" />
+    <!-- Libraries (ONNX Runtime) declare network permissions they don't need
+         for on-device inference; strip them from the merged manifest. -->
+    <uses-permission android:name="android.permission.INTERNET" tools:node="remove" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" tools:node="remove" />
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
 
     <application
