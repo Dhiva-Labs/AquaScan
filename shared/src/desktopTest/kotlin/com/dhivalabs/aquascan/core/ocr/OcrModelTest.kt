@@ -36,6 +36,33 @@ class OcrModelTest {
     private val maxCer = mapOf("en" to 0.08, "ta" to 0.25, "hi" to 0.25)
 
     @Test fun english() = check("en")
+
+    @Test
+    fun pageOrientation() {
+        val file = File(modelDir, "orient.onnx")
+        val font = fontFiles.getValue("en").map(::File).firstOrNull { it.exists() }
+        if (!file.exists() || font == null) {
+            println("SKIP orient: no model or font")
+            return
+        }
+        // A page of text, like a scanned A4 sheet.
+        val lines = (1..22).map { "Line $it: the quick brown fox jumps over the lazy dog, 2027." }
+        val page = render(lines, Font.createFont(Font.TRUETYPE_FONT, font).deriveFont(34f), width = 1240, lineGap = 70)
+        OnnxOcrModel.load(file.path).use { model ->
+            for (bgr in listOf(true, false)) {
+                val po = PageOrientation(model, bgr = bgr)
+                for (k in 0..3) {
+                    val (cls, p) = po.classify(engine.rotate(page, k))
+                    println("orient bgr=$bgr turned=${k * 90} class=$cls p=${"%.2f".format(p)}")
+                }
+            }
+            val po = PageOrientation(model)
+            for (k in 0..3) {
+                val fix = po.correction(engine.rotate(page, k))
+                assertTrue((k + fix) % 4 == 0, "page turned ${k * 90} deg clockwise: correction $fix quarter turns")
+            }
+        }
+    }
     @Test fun tamil() = check("ta")
     @Test fun hindi() = check("hi")
 
@@ -76,9 +103,9 @@ class OcrModelTest {
         }
     }
 
-    private fun render(lines: List<String>, font: Font): ScanImage {
-        val w = 1400
-        val h = 120 + lines.size * 90
+    private fun render(lines: List<String>, font: Font, width: Int = 1400, lineGap: Int = 90): ScanImage {
+        val w = width
+        val h = 120 + lines.size * lineGap
         val img = BufferedImage(w, h, BufferedImage.TYPE_3BYTE_BGR)
         val g = img.createGraphics()
         g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
@@ -86,7 +113,7 @@ class OcrModelTest {
         g.fillRect(0, 0, w, h)
         g.color = Color(25, 25, 30)
         g.font = font
-        lines.forEachIndexed { i, s -> g.drawString(s, 80, 100 + i * 90) }
+        lines.forEachIndexed { i, s -> g.drawString(s, 80, 100 + i * lineGap) }
         g.dispose()
         val px = ByteArray(w * h * 3)
         for (y in 0 until h) for (x in 0 until w) {

@@ -97,8 +97,8 @@ aq::Image render(const Scene& s) {
                         const float g = (G(ix, iy) * (1 - fx) + G(ix + 1, iy) * fx) * (1 - fy) +
                                         (G(ix, iy + 1) * (1 - fx) + G(ix + 1, iy + 1) * fx) * fy;
                         v = static_cast<float>(s.background) + g;
-                        r_off = 10;
-                        b_off = -5;
+                        r_off = static_cast<float>(s.background_r);
+                        b_off = static_cast<float>(s.background_b);
                     }
                     acc += v;
                     acc_r += r_off;

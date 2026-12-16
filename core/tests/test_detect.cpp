@@ -62,6 +62,35 @@ TEST(detect_low_contrast_with_shadow) {
     expect_found(s, 0.01f, "low contrast + shadow");
 }
 
+TEST(detect_white_page_on_wood) {
+    // Light wood: almost as bright as the paper in gray (about 8 levels
+    // apart), but clearly yellow-brown. The colour pass has to find it.
+    aqt::Scene s;
+    s.page = quad(330, 140, 1320, 190, 1270, 1110, 350, 1050);
+    s.background = 215;
+    s.background_noise = 8;
+    s.background_r = 30;
+    s.background_b = -75;
+    s.paper = 226;
+    expect_found(s, 0.01f, "white page on light wood");
+}
+
+TEST(detect_page_running_out_of_frame) {
+    // A long receipt: its bottom is outside the photo. The page is the part
+    // in view, bounded by the frame's bottom edge.
+    aqt::Scene s;
+    s.page = quad(380, 160, 1240, 140, 1290, 1500, 330, 1520);
+    const aq::Image img = aqt::render(s);
+    const aq::DetectResult r = aq::detect_document(img);
+    CHECK(r.found);
+    if (!r.found) return;
+    // Where the page sides cross the bottom of the frame (y = 1200).
+    const aq::Quad want = quad(380, 160, 1240, 140, 1278.2f, 1200, 341.3f, 1200);
+    const float err = aqt::corner_error(r.quad, want, s.width, s.height);
+    std::printf("    off-frame: corner error %.2f%% of diagonal\n", err * 100);
+    CHECK(err < 0.012f);
+}
+
 TEST(detect_gray_input) {
     aqt::Scene s;
     s.color = false;
