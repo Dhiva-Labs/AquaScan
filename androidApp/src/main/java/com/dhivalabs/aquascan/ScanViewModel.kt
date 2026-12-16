@@ -19,9 +19,12 @@ import com.dhivalabs.aquascan.core.PageEdit
 import com.dhivalabs.aquascan.core.PageSize
 import com.dhivalabs.aquascan.core.Quad
 import com.dhivalabs.aquascan.core.ScanDocument
+import com.dhivalabs.aquascan.core.ScanImage
 import com.dhivalabs.aquascan.core.exportPdf
 import com.dhivalabs.aquascan.core.render
+import com.dhivalabs.aquascan.core.ocr.OcrLanguage
 import com.dhivalabs.aquascan.data.Images
+import com.dhivalabs.aquascan.data.Ocr
 import com.dhivalabs.aquascan.data.Storage
 import com.dhivalabs.aquascan.data.toBitmap
 import kotlinx.coroutines.Dispatchers
@@ -40,6 +43,7 @@ sealed interface Screen {
     data object Camera : Screen
     data object Review : Screen
     data class Crop(val pageId: String) : Screen
+    data object Text : Screen
 }
 
 enum class Quality(val jpeg: Int) { SMALL(60), BALANCED(78), HIGH(90) }
@@ -77,6 +81,28 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
         override fun sizeOf(key: String, value: Bitmap) = value.byteCount
     }
     private val renderLock = Mutex()
+
+    // Text recognition --------------------------------------------------------
+
+    private val ocr = Ocr(app, engine)
+    private val prefs = app.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE)
+
+    /** OCR languages bundled in this build; empty when the build has no models. */
+    val ocrLanguages: List<OcrLanguage> = ocr.availableLanguages()
+
+    var ocrLanguage by mutableStateOf(
+        OcrLanguage.entries.firstOrNull { it.code == prefs.getString("ocr_language", null) && it in ocrLanguages }
+            ?: ocrLanguages.firstOrNull() ?: OcrLanguage.ENGLISH,
+    )
+        private set
+
+    fun chooseOcrLanguage(lang: OcrLanguage) {
+        ocrLanguage = lang
+        prefs.edit().putString("ocr_language", lang.code).apply()
+    }
+
+    /** Text read from the pages last sent to the Text screen; the user may edit it. */
+    var recognizedText by mutableStateOf("")
 
     init {
         refreshLibrary()
@@ -232,9 +258,55 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * Reads the text of the selected pages (or all pages) in page order and
+     * opens the Text screen. Runs entirely on the phone.
+     */
+    fun readText(onError: (String) -> Unit) {
+        val ids = targets()
+        val pages = document.pages.filter { it.id in ids }
+        if (pages.isEmpty() || ocrLanguages.isEmpty()) return
+        val app = getApplication<Application>()
+        val lang = ocrLanguage
+        viewModelScope.launch {
+            busyMessage = app.getString(R.string.reading_text, 0, pages.size)
+            val result = withContext(Dispatchers.Default) {
+                runCatching {
+                    ocr.open(lang).use { session ->
+                        pages.mapIndexed { i, page ->
+                            val original = Images.decode(storage.original(page.sourceKey), maxPixels, engine)?.image
+                                ?: error("cannot read photo")
+                            val text = session.read(engine.render(original, page.edit)).text
+                            busyMessage = app.getString(R.string.reading_text, i + 1, pages.size)
+                            text
+                        }
+                    }
+                }
+            }
+            busyMessage = null
+            result.onSuccess { texts ->
+                recognizedText = texts.joinToString("\n\n").trim()
+                if (screen != Screen.Text) go(Screen.Text)
+            }.onFailure { onError(it.message ?: it.toString()) }
+        }
+    }
+
+    fun saveTextToUri(text: String, uri: Uri, onDone: (Boolean) -> Unit) {
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                runCatching {
+                    getApplication<Application>().contentResolver.openOutputStream(uri)?.use {
+                        it.write(text.toByteArray(Charsets.UTF_8))
+                    } ?: error("cannot open file")
+                }.isSuccess
+            }
+            onDone(ok)
+        }
+    }
+
     // Export -----------------------------------------------------------------
 
-    fun export(title: String, size: PageSize, quality: Quality, onDone: (File?) -> Unit) {
+    fun export(title: String, size: PageSize, quality: Quality, searchable: Boolean, onDone: (File?) -> Unit) {
         val doc = document
         if (doc.size == 0) return
         doc.rename(title)
@@ -243,18 +315,22 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
             val out = storage.newDocument(title)
             val result = withContext(Dispatchers.Default) {
                 runCatching {
-                    engine.exportPdf(
-                        doc, out.path,
-                        loadOriginal = { key ->
-                            // Full quality, capped for memory.
-                            Images.decode(storage.original(key), maxPixels, engine)?.image ?: error("cannot read photo")
-                        },
-                        pageSize = size,
-                        jpegQuality = quality.jpeg,
-                        onProgress = { done, total ->
-                            busyMessage = app.getString(R.string.exporting, done, total)
-                        },
-                    )
+                    val session = if (searchable && ocrLanguages.isNotEmpty()) ocr.open(ocrLanguage) else null
+                    session.use {
+                        engine.exportPdf(
+                            doc, out.path,
+                            loadOriginal = { key ->
+                                // Full quality, capped for memory.
+                                Images.decode(storage.original(key), maxPixels, engine)?.image ?: error("cannot read photo")
+                            },
+                            pageSize = size,
+                            jpegQuality = quality.jpeg,
+                            pageText = session?.let { s -> { image: ScanImage -> s.read(image).toTextBoxes() } },
+                            onProgress = { done, total ->
+                                busyMessage = app.getString(R.string.exporting, done, total)
+                            },
+                        )
+                    }
                 }
             }
             busyMessage = null

@@ -14,7 +14,15 @@ kotlin {
     sourceSets {
         val commonMain by getting
         val jniMain by creating { dependsOn(commonMain) }
-        val desktopMain by getting { dependsOn(jniMain) }
+        val desktopMain by getting {
+            dependsOn(jniMain)
+            // ONNX Runtime for OCR. compileOnly: the Android app brings
+            // onnxruntime-android (same API), the desktop app this jar.
+            dependencies { compileOnly("com.microsoft.onnxruntime:onnxruntime:1.32.0") }
+        }
+        val desktopTest by getting {
+            dependencies { implementation("com.microsoft.onnxruntime:onnxruntime:1.32.0") }
+        }
         val commonTest by getting {
             dependencies { implementation(kotlin("test")) }
         }
@@ -42,6 +50,7 @@ val buildNativeCore by tasks.registering(Exec::class) {
 tasks.named<Test>("desktopTest") {
     dependsOn(buildNativeCore)
     systemProperty("java.library.path", nativeDir.asFile.path)
+    System.getenv("AQ_OCR_MODELS")?.let { systemProperty("aquascan.ocrModels", it) }
     systemProperty("aquascan.testOutput", layout.buildDirectory.dir("test-output").get().asFile.path)
     testLogging {
         events("passed", "failed", "skipped")

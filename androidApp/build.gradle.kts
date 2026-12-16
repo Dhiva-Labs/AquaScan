@@ -58,6 +58,12 @@ android {
         compose = true
     }
 
+    // OCR models are already dense; storing them uncompressed avoids
+    // inflating them on every load.
+    androidResources {
+        noCompress += "onnx"
+    }
+
     // Reproducible builds for F-Droid: no build-time metadata in the APK.
     dependenciesInfo {
         includeInApk = false
@@ -81,6 +87,9 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.1")
     implementation("androidx.core:core-ktx:1.19.1")
     implementation("androidx.exifinterface:exifinterface:1.4.2")
+
+    // On-device OCR (PaddleOCR models, see scripts/fetch-ocr-models.py).
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.32.0")
 
     val camerax = "1.7.0"
     implementation("androidx.camera:camera-core:$camerax")

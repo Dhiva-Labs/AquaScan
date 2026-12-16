@@ -29,6 +29,14 @@ struct PageSize {
     static PageSize Letter() { return {612.f, 792.f, 0}; }
 };
 
+// A line of recognised text, placed over the page image as an invisible
+// layer so the PDF can be searched and its text selected and copied.
+// Coordinates are image pixels, origin top-left.
+struct TextItem {
+    std::string utf8;
+    float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+};
+
 // Writes one page at a time straight to disk, so memory use stays at about
 // one page no matter how many pages the document has. Gray and color pages
 // are JPEG by default; pure black-and-white pages are packed to 1 bit per
@@ -41,7 +49,7 @@ public:
     PdfWriter& operator=(const PdfWriter&) = delete;
 
     bool open(const std::string& path, const PdfOptions& opt = {});
-    bool add_page(const Image& img, const PageSize& size = {});
+    bool add_page(const Image& img, const PageSize& size = {}, const std::vector<TextItem>& text = {});
     bool close();
     int page_count() const { return static_cast<int>(page_ids_.size()); }
     const std::string& error() const { return error_; }
@@ -52,6 +60,8 @@ private:
     bool write_image_stream(int id, const Image& img, bool bilevel);
     bool write_jpeg_stream(int id, const Image& img);
     bool fail(const std::string& msg);
+    int text_font();
+    void write_raw(const std::string& s);
     void printf_out(const char* fmt, ...);
 
     std::FILE* f_ = nullptr;
@@ -61,6 +71,7 @@ private:
     std::vector<int> page_ids_;
     int catalog_id_ = 0;
     int pages_id_ = 0;
+    int font_id_ = 0;  // invisible text font, written on first use
     PdfOptions opt_;
     std::string error_;
 };
