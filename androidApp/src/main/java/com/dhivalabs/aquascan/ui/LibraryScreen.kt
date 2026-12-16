@@ -69,7 +69,17 @@ fun LibraryScreen(vm: ScanViewModel) {
     var toDelete by remember { mutableStateOf<File?>(null) }
 
     Scaffold(
-        topBar = { TopAppBar(title = { Text(stringResource(R.string.library_title)) }) },
+        topBar = {
+            TopAppBar(title = {
+                Column {
+                    Text(stringResource(R.string.library_title))
+                    val version = remember {
+                        runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull()
+                    }
+                    if (version != null) Text("v$version", style = MaterialTheme.typography.labelSmall)
+                }
+            })
+        },
         floatingActionButton = {
             ExtendedFloatingActionButton(onClick = { vm.startScan() }) { Text(stringResource(R.string.action_scan)) }
         },

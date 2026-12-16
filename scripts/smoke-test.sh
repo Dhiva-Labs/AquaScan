@@ -2,11 +2,11 @@
 # Emulator smoke test: install, launch, walk to the camera, check for crashes.
 set -u
 APK_DIR=${1:-apk}
-PKG=com.dhivalabs.aquascan
+PKG=com.dhivalabs.aquascan.debug  # debug builds carry the .debug suffix
 mkdir -p smoke
 adb install -r -g "$(ls "$APK_DIR"/*.apk | head -1)"
 adb logcat -c
-adb shell am start -W -n $PKG/.MainActivity
+adb shell am start -W -n $PKG/com.dhivalabs.aquascan.MainActivity
 sleep 6
 # FLAG_SECURE blocks screenshots in the app; screencap shows black, so the
 # check relies on the process and the log instead.

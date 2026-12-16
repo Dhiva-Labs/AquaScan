@@ -41,7 +41,24 @@ android {
         }
     }
 
+    // Test builds are signed with a key kept in the repo, so each new APK
+    // installs over the previous one instead of being refused as a conflict.
+    // It is a debug key only; store builds are signed separately.
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+    }
+
     buildTypes {
+        debug {
+            applicationIdSuffix = ".debug"
+            // The commit is shown on the Documents screen, to tell test builds apart.
+            versionNameSuffix = "-debug" + (System.getenv("GITHUB_SHA")?.take(7)?.let { "-$it" } ?: "")
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
