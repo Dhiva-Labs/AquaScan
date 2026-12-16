@@ -50,18 +50,34 @@ jobs:
         with:
           name: shared-test-output
           path: shared/build/test-output/
-      - name: Build Android app
+      - name: Build Android app (offline and cloud builds)
+        env:
+          # Google OAuth "Desktop app" client for Drive upload (cloud build).
+          # Empty on forks: the app then asks users for their own client.
+          AQUASCAN_GOOGLE_CLIENT_ID: ${{ secrets.AQUASCAN_GOOGLE_CLIENT_ID }}
+          AQUASCAN_GOOGLE_CLIENT_SECRET: ${{ secrets.AQUASCAN_GOOGLE_CLIENT_SECRET }}
         run: ./gradlew --stacktrace :androidApp:assembleDebug :androidApp:assembleRelease
-      - name: Check the app requests no internet access
+      - name: Check the offline build requests no internet access
         run: |
-          MANIFEST=$(find androidApp/build/intermediates -path '*release*' -name AndroidManifest.xml | grep merged_manifest | head -1)
-          echo "Checking $MANIFEST"
-          grep -o 'uses-permission[^>]*' "$MANIFEST" || true
-          ! grep -q 'android.permission.INTERNET' "$MANIFEST"
+          for v in offlineRelease offlineDebug; do
+            MANIFEST=$(find androidApp/build/intermediates -path "*$v*" -name AndroidManifest.xml | grep merged_manifest | head -1)
+            echo "Checking $MANIFEST"
+            grep -o 'uses-permission[^>]*' "$MANIFEST" || true
+            ! grep -q 'android.permission.INTERNET' "$MANIFEST"
+          done
+          MANIFEST=$(find androidApp/build/intermediates -path '*cloudRelease*' -name AndroidManifest.xml | grep merged_manifest | head -1)
+          echo "Cloud build: $MANIFEST"
+          grep -o 'uses-permission[^>]*' "$MANIFEST"
+          grep -q 'android.permission.INTERNET' "$MANIFEST"
       - uses: actions/upload-artifact@v4
         with:
           name: aquascan-debug-apk
-          path: androidApp/build/outputs/apk/debug/*.apk
+          path: androidApp/build/outputs/apk/offline/debug/*.apk
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aquascan-cloud-debug-apk
+          path: androidApp/build/outputs/apk/cloud/debug/*.apk
           if-no-files-found: error
 
   smoke:
@@ -74,6 +90,10 @@ jobs:
         with:
           name: aquascan-debug-apk
           path: apk
+      - uses: actions/download-artifact@v4
+        with:
+          name: aquascan-cloud-debug-apk
+          path: apk-cloud
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -85,7 +105,7 @@ jobs:
           arch: x86_64
           target: google_apis
           disable-animations: true
-          script: bash scripts/smoke-test.sh apk
+          script: bash scripts/smoke-test.sh apk && bash scripts/smoke-test.sh apk-cloud
       - uses: actions/upload-artifact@v4
         if: always()
         with:

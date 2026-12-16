@@ -23,6 +23,8 @@ import com.dhivalabs.aquascan.core.ScanImage
 import com.dhivalabs.aquascan.core.exportPdf
 import com.dhivalabs.aquascan.core.render
 import com.dhivalabs.aquascan.core.ocr.OcrLanguage
+import com.dhivalabs.aquascan.cloud.CloudSync
+import com.dhivalabs.aquascan.cloud.createCloudSync
 import com.dhivalabs.aquascan.data.Images
 import com.dhivalabs.aquascan.data.Ocr
 import com.dhivalabs.aquascan.data.Storage
@@ -51,6 +53,9 @@ enum class Quality(val jpeg: Int) { SMALL(60), BALANCED(78), HIGH(90) }
 class ScanViewModel(app: Application) : AndroidViewModel(app) {
     val engine = NativeScanEngine()
     val storage = Storage(app.filesDir)
+
+    /** Upload to the user's own cloud; null in the offline build. */
+    val cloud: CloudSync? = createCloudSync(app)
 
     /** Low-memory phones get smaller working images. */
     private val maxPixels: Long = run {
@@ -146,6 +151,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
 
     fun deleteDocument(f: File) {
         f.delete()
+        cloud?.forget(f)
         refreshLibrary()
     }
 
@@ -362,6 +368,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
                 revision++
                 refreshLibrary()
                 lastExport = out
+                cloud?.documentSaved(out)
                 resetTo(Screen.Library)
                 onDone(out)
             }.onFailure {
