@@ -174,8 +174,8 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
     fun addOriginal(file: File) {
         viewModelScope.launch {
             addLock.withLock {
-                val crop = withContext(Dispatchers.Default) { runCatching { detectCrop(file) }.getOrNull() }
-                mutate { add(Page(UUID.randomUUID().toString(), file.name, PageEdit(crop = crop))) }
+                val edit = withContext(Dispatchers.Default) { runCatching { autoEdit(file) }.getOrNull() } ?: PageEdit()
+                mutate { add(Page(UUID.randomUUID().toString(), file.name, edit)) }
             }
         }
     }
@@ -184,6 +184,26 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
     fun detectCrop(file: File): Quad? {
         val d = Images.decode(file, 1_000_000L, engine) ?: return null
         return engine.detect(d.image)?.quad?.toRelative(d.image.width, d.image.height)
+    }
+
+    /**
+     * The automatic edit for a new photo: page outline, and the quarter turns
+     * that make the page upright (sideways or upside-down shots).
+     */
+    private fun autoEdit(file: File): PageEdit {
+        val d = Images.decode(file, 1_000_000L, engine) ?: return PageEdit()
+        val img = d.image
+        val crop = engine.detect(img)?.quad?.toRelative(img.width, img.height)
+        val turns = runCatching {
+            val page = crop?.let { engine.warp(img, it.toPixels(img.width, img.height)) } ?: img
+            ocr.orientation()?.correction(page) ?: 0
+        }.getOrDefault(0)
+        return PageEdit(crop = crop, rotation = turns)
+    }
+
+    override fun onCleared() {
+        ocr.releaseOrientation()
+        super.onCleared()
     }
 
     fun importUris(uris: List<Uri>) {

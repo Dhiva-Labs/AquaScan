@@ -122,6 +122,55 @@ Image normalize_lighting(const Image& src) {
 
 }  // namespace
 
+namespace {
+
+// Unsharp mask driven by luminance: crisper strokes without colour fringes.
+// The detail is added equally to every channel, and tiny differences (paper
+// grain, JPEG noise) are left alone so the background stays clean.
+void sharpen_text(Image& img) {
+    const Image g = to_gray(img);
+    const float sigma = std::max(1.0f, static_cast<float>(std::max(img.width, img.height)) / 2400.0f);
+    const Image soft = gaussian_blur(g, sigma);
+    const float amount = 0.7f;
+    const size_t n = static_cast<size_t>(img.width) * img.height;
+    for (size_t i = 0; i < n; ++i) {
+        const int d = static_cast<int>(g.data[i]) - static_cast<int>(soft.data[i]);
+        if (d > -4 && d < 4) continue;
+        const float add = amount * static_cast<float>(d);
+        for (int c = 0; c < img.channels; ++c) {
+            uint8_t& v = img.data[i * static_cast<size_t>(img.channels) + static_cast<size_t>(c)];
+            v = clamp_u8(static_cast<float>(v) + add);
+        }
+    }
+}
+
+// Clears isolated black dots (paper texture, sensor noise) left by
+// thresholding: a black pixel with at most one black neighbour turns white.
+void despeckle(Image& bw) {
+    const int w = bw.width, h = bw.height;
+    if (w < 3 || h < 3) return;
+    std::vector<uint8_t> prev(bw.row(0), bw.row(0) + w), cur(static_cast<size_t>(w));
+    for (int y = 1; y < h - 1; ++y) {
+        std::copy(bw.row(y), bw.row(y) + w, cur.begin());
+        const uint8_t* next = bw.row(y + 1);
+        uint8_t* out = bw.row(y);
+        for (int x = 1; x < w - 1; ++x) {
+            if (cur[static_cast<size_t>(x)] != 0) continue;
+            int black = 0;
+            for (int dx = -1; dx <= 1; ++dx) {
+                black += prev[static_cast<size_t>(x + dx)] == 0;
+                black += next[x + dx] == 0;
+            }
+            black += cur[static_cast<size_t>(x - 1)] == 0;
+            black += cur[static_cast<size_t>(x + 1)] == 0;
+            if (black <= 1) out[x] = 255;
+        }
+        prev.swap(cur);
+    }
+}
+
+}  // namespace
+
 Image to_gray(const Image& src) {
     if (src.channels == 1) return src;
     Image out(src.width, src.height, 1);
@@ -214,25 +263,38 @@ Image gaussian_blur(const Image& src, float sigma) {
     }
     for (float& v : k) v /= sum;
     const int ch = src.channels, w = src.width, h = src.height;
-    Image tmp(w, h, ch), out(w, h, ch);
+    const size_t stride = static_cast<size_t>(w) * ch;
+    // Horizontal pass on an edge-padded copy of each row (no bounds checks in
+    // the inner loop); then the vertical pass walks whole rows, which keeps
+    // memory access sequential. The intermediate stays 8-bit so a 12 MP page
+    // needs no more memory than before.
+    std::vector<uint8_t> tmp(stride * h);
+    std::vector<float> padded(static_cast<size_t>(w + 2 * r) * ch);
     for (int y = 0; y < h; ++y) {
-        const uint8_t* s = src.row(y);
-        uint8_t* d = tmp.row(y);
-        for (int x = 0; x < w; ++x)
-            for (int c = 0; c < ch; ++c) {
-                float a = 0;
-                for (int i = -r; i <= r; ++i) a += k[i + r] * s[std::clamp(x + i, 0, w - 1) * ch + c];
-                d[x * ch + c] = clamp_u8(a);
-            }
+        const uint8_t* srow = src.row(y);
+        for (int x = -r; x < w + r; ++x) {
+            const int sx = std::clamp(x, 0, w - 1);
+            for (int c = 0; c < ch; ++c) padded[static_cast<size_t>(x + r) * ch + c] = srow[sx * ch + c];
+        }
+        uint8_t* d = &tmp[static_cast<size_t>(y) * stride];
+        for (size_t i = 0; i < stride; ++i) {
+            const float* p = &padded[i];
+            float a = 0;
+            for (int t = 0; t <= 2 * r; ++t) a += k[static_cast<size_t>(t)] * p[static_cast<size_t>(t) * ch];
+            d[i] = clamp_u8(a);
+        }
     }
+    Image out(w, h, ch);
+    std::vector<float> acc(stride);
     for (int y = 0; y < h; ++y) {
+        std::fill(acc.begin(), acc.end(), 0.0f);
+        for (int t = -r; t <= r; ++t) {
+            const float kv = k[static_cast<size_t>(t + r)];
+            const uint8_t* srow = &tmp[static_cast<size_t>(std::clamp(y + t, 0, h - 1)) * stride];
+            for (size_t i = 0; i < stride; ++i) acc[i] += kv * srow[i];
+        }
         uint8_t* d = out.row(y);
-        for (int x = 0; x < w; ++x)
-            for (int c = 0; c < ch; ++c) {
-                float a = 0;
-                for (int i = -r; i <= r; ++i) a += k[i + r] * tmp.at(x, std::clamp(y + i, 0, h - 1), c);
-                d[x * ch + c] = clamp_u8(a);
-            }
+        for (size_t i = 0; i < stride; ++i) d[i] = clamp_u8(acc[i]);
     }
     return out;
 }
@@ -426,7 +488,9 @@ Image apply_filter(const Image& src, Filter f) {
         case Filter::Lighten:
             return normalize_lighting(src);
         case Filter::Enhance: {
-            Image img = normalize_lighting(src);
+            // A second pass removes what is left of steep shadows (the
+            // lighting map is coarse, so a fast fall-off leaves a grey band).
+            Image img = normalize_lighting(normalize_lighting(src));
             // Stretch so the darkest 1% maps to black and paper to white.
             const Image g = to_gray(img);
             const int lo = percentile(g, 0, 0.01f);
@@ -438,12 +502,15 @@ Image apply_filter(const Image& src, Filter f) {
                 lut[v] = static_cast<int>(255.0f * std::pow(t, 1.25f) + 0.5f);
             }
             for (uint8_t& v : img.data) v = clamp_u8i(lut[v]);
+            sharpen_text(img);
             return img;
         }
         case Filter::BlackWhite: {
             const Image g = normalize_lighting(to_gray(src));
             const int block = std::max(15, (std::max(g.width, g.height) / 50) | 1);
-            return adaptive_threshold(g, block, 12);
+            Image bw = adaptive_threshold(g, block, 12);
+            despeckle(bw);
+            return bw;
         }
     }
     return src;

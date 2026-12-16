@@ -6,6 +6,7 @@ import com.dhivalabs.aquascan.core.ScanEngine
 import com.dhivalabs.aquascan.core.ScanImage
 import com.dhivalabs.aquascan.core.ocr.OcrLanguage
 import com.dhivalabs.aquascan.core.ocr.OnnxOcrModel
+import com.dhivalabs.aquascan.core.ocr.PageOrientation
 import com.dhivalabs.aquascan.core.ocr.PageText
 import com.dhivalabs.aquascan.core.ocr.TextDetector
 import com.dhivalabs.aquascan.core.ocr.TextReader
@@ -38,6 +39,29 @@ class Ocr(private val context: Context, private val engine: ScanEngine) {
         }
         val charset = TextRecognizer.parseCharset(String(read("${language.code}.txt"), Charsets.UTF_8))
         return Session(det, rec, TextReader(engine, TextDetector(det), TextRecognizer(rec, charset)))
+    }
+
+    private var orientModel: OnnxOcrModel? = null
+    private var orientation: PageOrientation? = null
+
+    /**
+     * Page orientation classifier, loaded on first use and kept (it is small)
+     * while scanning; null when this build has no model.
+     */
+    @Synchronized
+    fun orientation(): PageOrientation? {
+        orientation?.let { return it }
+        if (assets.list(DIR)?.contains("orient.onnx") != true) return null
+        val m = OnnxOcrModel.load(read("orient.onnx"), threads = 2)
+        orientModel = m
+        return PageOrientation(m).also { orientation = it }
+    }
+
+    @Synchronized
+    fun releaseOrientation() {
+        orientModel?.close()
+        orientModel = null
+        orientation = null
     }
 
     private fun read(name: String): ByteArray = assets.open("$DIR/$name").use { it.readBytes() }

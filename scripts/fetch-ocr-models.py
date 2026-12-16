@@ -7,6 +7,7 @@ where PaddleOCR 3.x itself downloads them. They are Apache-2.0 licensed.
 Output (default: androidApp/src/main/assets/ocr):
 
     det.onnx            text line detector, shared by every language
+    orient.onnx         page orientation classifier (0/90/180/270)
     <lang>.onnx         recogniser for one script
     <lang>.txt          its character list, one character per line
     MODELS.txt          where each file came from, with SHA-256 sums
@@ -25,6 +26,8 @@ import yaml
 from huggingface_hub import snapshot_download
 
 DETECTOR = ["PP-OCRv5_mobile_det"]
+# Whole-page orientation (0, 90, 180, 270 degrees), for auto-rotating scans.
+ORIENTATION = ["PP-LCNet_x1_0_doc_ori"]
 # App language code -> official model names, best first.
 RECOGNISERS = {
     "en": ["en_PP-OCRv5_mobile_rec"],
@@ -93,6 +96,12 @@ def main():
         target = os.path.join(out, "det.onnx")
         convert(d, target)
         manifest.append((name, "det.onnx", target))
+        name, d = download(ORIENTATION, cache)
+        target = os.path.join(out, "orient.onnx")
+        convert(d, target)
+        manifest.append((name, "orient.onnx", target))
+        with open(os.path.join(d, "inference.yml"), encoding="utf-8") as f:
+            print("orientation model config:\n" + f.read())
         for lang in args.langs.split(","):
             name, d = download(RECOGNISERS[lang], cache)
             target = os.path.join(out, f"{lang}.onnx")

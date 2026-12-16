@@ -21,7 +21,10 @@
     <!-- Camera -->
     <string name="camera_permission_needed">AquaScan needs the camera to scan pages. Photos never leave your phone.</string>
     <string name="grant_permission">Allow camera</string>
-    <string name="camera_hint_found">Page found. Hold steady.</string>
+    <string name="camera_hint_found">Hold steady…</string>
+    <string name="camera_hint_manual">Page found. Tap the shutter.</string>
+    <string name="camera_hint_next">Got it. Next page.</string>
+    <string name="torch">Light</string>
     <string name="camera_hint_searching">Looking for a page…</string>
     <string name="action_capture">Capture</string>
     <string name="action_done">Done (%1$d)</string>
