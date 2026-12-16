@@ -70,4 +70,19 @@
     <string name="exporting">Saving page %1$d of %2$d…</string>
     <string name="export_failed">Could not save the PDF: %1$s</string>
     <string name="export_done">Saved %1$s</string>
+    <string name="export_searchable">Searchable text</string>
+    <string name="export_searchable_hint">Reads the pages on this phone (%1$s) so you can search and copy text in the PDF.</string>
+
+    <!-- Text recognition -->
+    <string name="action_read_text">Copy text</string>
+    <string name="reading_text">Reading text: page %1$d of %2$d…</string>
+    <string name="read_text_failed">Could not read the text: %1$s</string>
+    <string name="text_title">Text</string>
+    <string name="text_none_found">No text found. Try another language, the Enhance filter, or a closer photo.</string>
+    <string name="ocr_language">Language</string>
+    <string name="action_back">Back</string>
+    <string name="action_copy">Copy</string>
+    <string name="action_save_txt">Save .txt</string>
+    <string name="copied">Copied.</string>
+    <string name="save_failed">Could not save.</string>
 </resources>

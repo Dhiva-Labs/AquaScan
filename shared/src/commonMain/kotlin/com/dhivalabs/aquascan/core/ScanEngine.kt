@@ -29,5 +29,9 @@ interface ScanEngine {
 }
 
 interface PdfSink : AutoCloseable {
-    fun addPage(image: ScanImage, size: PageSize = PageSize.A4)
+    /** Adds a page; [text] becomes an invisible, searchable text layer over the image. */
+    fun addPage(image: ScanImage, size: PageSize = PageSize.A4, text: List<TextBox> = emptyList())
 }
+
+/** A line of text in image pixels (origin top-left), e.g. from OCR. */
+data class TextBox(val text: String, val x0: Float, val y0: Float, val x1: Float, val y1: Float)

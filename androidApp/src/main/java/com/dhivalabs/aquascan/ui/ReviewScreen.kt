@@ -28,6 +28,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -132,9 +133,9 @@ fun ReviewScreen(vm: ScanViewModel) {
     }
 
     if (showExport) {
-        ExportDialog(vm, onDismiss = { showExport = false }) { title, size, quality ->
+        ExportDialog(vm, onDismiss = { showExport = false }) { title, size, quality, searchable ->
             showExport = false
-            vm.export(title, size, quality) { out ->
+            vm.export(title, size, quality, searchable) { out ->
                 val msg = if (out != null) ctx.getString(R.string.export_done, out.nameWithoutExtension)
                 else ctx.getString(R.string.export_failed, "")
                 Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
@@ -222,6 +223,14 @@ private fun EditBar(vm: ScanViewModel, pages: List<Page>, onExport: () -> Unit) 
                 TextButton(onClick = { vm.deleteSelected() }, enabled = sel.isNotEmpty()) {
                     Text(stringResource(R.string.action_delete))
                 }
+                if (vm.ocrLanguages.isNotEmpty()) {
+                    val ctx = LocalContext.current
+                    TextButton(onClick = {
+                        vm.readText { err -> Toast.makeText(ctx, ctx.getString(R.string.read_text_failed, err), Toast.LENGTH_LONG).show() }
+                    }, enabled = pages.isNotEmpty() && vm.busyMessage == null) {
+                        Text(stringResource(R.string.action_read_text))
+                    }
+                }
                 Button(onClick = onExport, enabled = pages.isNotEmpty(), modifier = Modifier.padding(horizontal = 8.dp)) {
                     Text(stringResource(R.string.action_export))
                 }
@@ -240,8 +249,13 @@ fun ScanFilter.label(): Int = when (this) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ExportDialog(vm: ScanViewModel, onDismiss: () -> Unit, onExport: (String, PageSize, Quality) -> Unit) {
+private fun ExportDialog(
+    vm: ScanViewModel,
+    onDismiss: () -> Unit,
+    onExport: (String, PageSize, Quality, Boolean) -> Unit,
+) {
     var title by remember { mutableStateOf(vm.document.title) }
+    var searchable by remember { mutableStateOf(vm.ocrLanguages.isNotEmpty()) }
     var sizeIndex by remember { mutableStateOf(0) }
     var quality by remember { mutableStateOf(Quality.BALANCED) }
     val sizes = listOf(
@@ -286,10 +300,24 @@ private fun ExportDialog(vm: ScanViewModel, onDismiss: () -> Unit, onExport: (St
                         ) { Text(stringResource(label)) }
                     }
                 }
+                if (vm.ocrLanguages.isNotEmpty()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = searchable, onCheckedChange = { searchable = it })
+                        Column {
+                            Text(stringResource(R.string.export_searchable))
+                            Text(
+                                stringResource(R.string.export_searchable_hint, vm.ocrLanguage.displayName),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    if (searchable) LanguageChips(vm)
+                }
             }
         },
         confirmButton = {
-            Button(onClick = { onExport(title, sizes[sizeIndex].second, quality) }, enabled = title.isNotBlank()) {
+            Button(onClick = { onExport(title, sizes[sizeIndex].second, quality, searchable) }, enabled = title.isNotBlank()) {
                 Text(stringResource(R.string.action_export))
             }
         },

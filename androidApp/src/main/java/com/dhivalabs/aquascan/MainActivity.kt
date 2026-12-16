@@ -14,6 +14,7 @@ import com.dhivalabs.aquascan.ui.CameraScreen
 import com.dhivalabs.aquascan.ui.CropScreen
 import com.dhivalabs.aquascan.ui.LibraryScreen
 import com.dhivalabs.aquascan.ui.ReviewScreen
+import com.dhivalabs.aquascan.ui.TextScreen
 
 class MainActivity : ComponentActivity() {
     private val vm: ScanViewModel by viewModels()
@@ -39,5 +40,6 @@ private fun App(vm: ScanViewModel, close: () -> Unit) {
         Screen.Camera -> CameraScreen(vm)
         Screen.Review -> ReviewScreen(vm)
         is Screen.Crop -> CropScreen(vm, s.pageId)
+        Screen.Text -> TextScreen(vm)
     }
 }

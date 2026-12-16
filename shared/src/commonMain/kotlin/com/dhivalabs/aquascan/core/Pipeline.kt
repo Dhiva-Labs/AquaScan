@@ -36,13 +36,16 @@ fun ScanEngine.exportPdf(
     loadOriginal: (sourceKey: String) -> ScanImage,
     pageSize: PageSize = PageSize.A4,
     jpegQuality: Int = 80,
+    /** When set, reads each rendered page (OCR) and adds a searchable text layer. */
+    pageText: ((ScanImage) -> List<TextBox>)? = null,
     onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
 ) {
     val pages = document.pages
     require(pages.isNotEmpty()) { "document has no pages" }
     openPdf(path, document.title, jpegQuality).use { pdf ->
         pages.forEachIndexed { i, page ->
-            pdf.addPage(render(loadOriginal(page.sourceKey), page.edit), pageSize)
+            val image = render(loadOriginal(page.sourceKey), page.edit)
+            pdf.addPage(image, pageSize, pageText?.invoke(image) ?: emptyList())
             onProgress(i + 1, pages.size)
         }
     }

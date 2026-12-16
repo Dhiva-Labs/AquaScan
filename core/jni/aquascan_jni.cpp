@@ -5,6 +5,8 @@
 
 #include <cstdio>
 #include <cstring>
+#include <string>
+#include <vector>
 
 #include "aquascan/aquascan.h"
 
@@ -212,12 +214,42 @@ JNIEXPORT jlong JNICALL Java_com_dhivalabs_aquascan_core_NativeBridge_pdfOpen(JN
 JNIEXPORT void JNICALL Java_com_dhivalabs_aquascan_core_NativeBridge_pdfAddPage(JNIEnv* env, jclass, jlong handle,
                                                                                jbyteArray pixels, jint w, jint h,
                                                                                jint ch, jint stride, jfloat pw,
-                                                                               jfloat ph, jfloat dpi) {
+                                                                               jfloat ph, jfloat dpi,
+                                                                               jobjectArray texts,
+                                                                               jfloatArray boxes) {
+    // Copy the text layer out of Java first: no JNI calls are allowed while
+    // the pixels are pinned below.
+    std::vector<std::string> strings;
+    std::vector<float> coords;
+    const jsize n = texts ? env->GetArrayLength(texts) : 0;
+    if (n > 0) {
+        if (!boxes || env->GetArrayLength(boxes) < 4 * n) {
+            throw_error(env, "pdfAddPage", AQ_ERR_ARG);
+            return;
+        }
+        coords.resize(static_cast<size_t>(4 * n));
+        env->GetFloatArrayRegion(boxes, 0, 4 * n, coords.data());
+        strings.reserve(static_cast<size_t>(n));
+        for (jsize i = 0; i < n; ++i) {
+            auto s = static_cast<jstring>(env->GetObjectArrayElement(texts, i));
+            const char* c = s ? env->GetStringUTFChars(s, nullptr) : nullptr;
+            strings.emplace_back(c ? c : "");
+            if (c) env->ReleaseStringUTFChars(s, c);
+            if (s) env->DeleteLocalRef(s);
+            if (env->ExceptionCheck()) return;
+        }
+    }
+    std::vector<aq_text_item> items(static_cast<size_t>(n));
+    for (size_t i = 0; i < items.size(); ++i)
+        items[i] = {strings[i].c_str(), coords[4 * i], coords[4 * i + 1], coords[4 * i + 2], coords[4 * i + 3]};
+
     int rc;
     {
         PinnedBytes px(env, pixels);
         if (!handle || !px.data() || !view_ok(w, h, ch, stride, px.size())) rc = AQ_ERR_ARG;
-        else rc = aq_pdf_add_page(reinterpret_cast<aq_pdf*>(handle), {px.data(), w, h, ch, stride}, pw, ph, dpi);
+        else
+            rc = aq_pdf_add_page_text(reinterpret_cast<aq_pdf*>(handle), {px.data(), w, h, ch, stride}, pw, ph, dpi,
+                                      items.empty() ? nullptr : items.data(), static_cast<int>(items.size()));
     }
     if (rc != AQ_OK) throw_error(env, "pdfAddPage", rc);
 }

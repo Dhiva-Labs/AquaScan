@@ -90,3 +90,39 @@ TEST(pdf_errors) {
     CHECK(!w.close());  // no pages
     CHECK(!w.error().empty());
 }
+
+TEST(pdf_text_layer) {
+    const char* path = "test_text.pdf";
+    aq::PdfWriter w;
+    CHECK(w.open(path, {}));
+    // English, Tamil and Hindi lines over one page, then a page without text.
+    std::vector<aq::TextItem> text = {
+        {"Hello (World) 42", 80, 60, 770, 100},
+        {"\xE0\xAE\xA4\xE0\xAE\xAE\xE0\xAE\xBF\xE0\xAE\xB4\xE0\xAF\x8D", 80, 120, 400, 160},  // தமிழ்
+        {"\xE0\xA4\xB9\xE0\xA4\xBF\xE0\xA4\x82\xE0\xA4\xA6\xE0\xA5\x80", 80, 180, 400, 220},  // हिंदी
+        {"", 0, 0, 10, 10},             // skipped: empty
+        {"x", 50, 50, 50, 60},          // skipped: zero width
+        {"\xF0\x9F\x98\x80 ok", 80, 240, 300, 280},  // emoji outside the BMP becomes U+FFFD
+    };
+    CHECK(w.add_page(test_page(1), aq::PageSize::A4(), text));
+    CHECK(w.add_page(test_page(1), aq::PageSize::A4()));
+    CHECK(w.close());
+
+    const std::string pdf = read_file(path);
+    CHECK(pdf.find("/Subtype /Type0") != std::string::npos);
+    CHECK(pdf.find("/ToUnicode") != std::string::npos);
+    CHECK(pdf.find("3 Tr") != std::string::npos);
+    CHECK(pdf.find("<00480065006C006C006F002000280057006F0072006C00640029002000340032> Tj") != std::string::npos);
+    CHECK(pdf.find("<0BA40BAE0BBF0BB40BCD> Tj") != std::string::npos);
+    CHECK(pdf.find("<0939093F0902092609400> Tj") == std::string::npos);
+    CHECK(pdf.find("<0939093F090209260940> Tj") != std::string::npos);
+    CHECK(pdf.find("<FFFD0020006F006B> Tj") != std::string::npos);
+    // One font object for the whole document, used only by the first page.
+    size_t fonts = 0;
+    for (size_t p = pdf.find("/Subtype /Type0"); p != std::string::npos; p = pdf.find("/Subtype /Type0", p + 1)) ++fonts;
+    CHECK(fonts == 1);
+    size_t font_refs = 0;
+    for (size_t p = pdf.find("/Font << /F0"); p != std::string::npos; p = pdf.find("/Font << /F0", p + 1)) ++font_refs;
+    CHECK(font_refs == 1);
+    std::remove(path);
+}
