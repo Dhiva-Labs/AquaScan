@@ -41,9 +41,42 @@ android {
         }
     }
 
-    // Test builds are signed with a key kept in the repo, so each new APK
-    // installs over the previous one instead of being refused as a conflict.
-    // It is a debug key only; store builds are signed separately.
+    // Two builds of the same app:
+    //  - offline: no INTERNET permission at all (F-Droid, and the default).
+    //  - cloud:   adds optional upload to the user's own Google Drive.
+    // The Google OAuth client ("Desktop app" type, like CloudDrop's) comes from
+    // oauth-client.env (scripts/set-oauth-client.sh), the AQUASCAN_GOOGLE_CLIENT_ID/
+    // SECRET environment variables or Gradle properties at build time; without
+    // one, users can enter their own in the app.
+    flavorDimensions += "network"
+    productFlavors {
+        create("offline") {
+            dimension = "network"
+            isDefault = true
+        }
+        create("cloud") {
+            dimension = "network"
+            // oauth-client.env (gitignored) is written by scripts/set-oauth-client.sh.
+            val clientFile = rootProject.file("oauth-client.env")
+            val fromFile = if (clientFile.exists()) {
+                clientFile.readLines().mapNotNull { line ->
+                    line.trim().split("=", limit = 2).takeIf { it.size == 2 }?.let { it[0].trim() to it[1].trim() }
+                }.toMap()
+            } else emptyMap()
+            fun setting(name: String): String {
+                val env = name.uppercase().replace('.', '_')
+                return (providers.gradleProperty(name).orNull ?: System.getenv(env)?.takeIf { it.isNotBlank() } ?: fromFile[env] ?: "")
+                    .replace("\\", "").replace("\"", "")
+            }
+            buildConfigField("String", "GOOGLE_CLIENT_ID", "\"${setting("aquascan.google_client_id")}\"")
+            buildConfigField("String", "GOOGLE_CLIENT_SECRET", "\"${setting("aquascan.google_client_secret")}\"")
+        }
+    }
+
+    // Debug and beta test APKs are signed with a key kept in the repo, so every
+    // new test APK, from CI or from any computer, installs over the previous
+    // one instead of being refused as a conflict. Debug-only key; store builds
+    // are signed separately.
     signingConfigs {
         getByName("debug") {
             storeFile = file("debug.keystore")
@@ -54,19 +87,20 @@ android {
     }
 
     buildTypes {
-        debug {
-            applicationIdSuffix = ".debug"
-            // The commit is shown on the Documents screen, to tell test builds apart.
-            val commit = System.getenv("GITHUB_SHA")?.take(7)
-                ?: runCatching {
-                    providers.exec { commandLine("git", "rev-parse", "--short=7", "HEAD") }.standardOutput.asText.get().trim()
-                }.getOrNull()
-            versionNameSuffix = "-debug" + (commit?.takeIf { it.isNotEmpty() }?.let { "-$it" } ?: "")
-        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+        }
+        // Test builds that run like the store build: R8-optimised, not
+        // debuggable (debuggable Compose is several times slower), signed
+        // with the debug key so they install without a release key.
+        create("beta") {
+            initWith(getByName("release"))
+            signingConfig = signingConfigs.getByName("debug")
+            applicationIdSuffix = ".beta"
+            versionNameSuffix = "-beta"
+            matchingFallbacks += "release"
         }
     }
 
@@ -77,6 +111,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     // OCR models are already dense; storing them uncompressed avoids
@@ -108,6 +143,10 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.1")
     implementation("androidx.core:core-ktx:1.19.1")
     implementation("androidx.exifinterface:exifinterface:1.4.2")
+    // Installs the Compose/AndroidX baseline profiles ahead of time on
+    // sideloaded and F-Droid installs (no Play cloud profiles there), so
+    // first-run scrolling and animations are compiled, not interpreted.
+    implementation("androidx.profileinstaller:profileinstaller:1.4.1")
 
     // On-device OCR (PaddleOCR models, see scripts/fetch-ocr-models.py).
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.32.0")

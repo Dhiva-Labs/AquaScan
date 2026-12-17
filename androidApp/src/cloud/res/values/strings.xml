@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Google Drive upload (cloud build only) -->
+    <string name="drive_action">Drive</string>
+    <string name="drive_title">Google Drive</string>
+    <string name="drive_intro">Upload your PDFs to a folder named AquaScan in your own Google Drive. AquaScan can see only the files it uploads, and they go straight from this phone to Google. Nothing is ever deleted in your Drive.</string>
+    <string name="drive_waiting">Waiting for you to finish signing in to Google in the browser…</string>
+    <string name="drive_connect">Connect</string>
+    <string name="drive_disconnect">Disconnect</string>
+    <string name="drive_close">Close</string>
+    <string name="drive_auto_upload">Upload new PDFs automatically</string>
+    <string name="drive_upload_all">Upload all documents now</string>
+    <string name="drive_counts">%1$d in Drive · %2$d waiting · %3$d failed</string>
+    <string name="drive_where">Files go to My Drive › AquaScan. Disconnecting keeps them there.</string>
+    <string name="drive_no_browser">No browser found to sign in to Google.</string>
+    <string name="drive_use_own_client">Use my own Google Cloud client</string>
+    <string name="drive_no_client">This build has no Google sign-in client. Create an OAuth client of type \"Desktop app\" in Google Cloud Console with the Drive API enabled, and enter it here.</string>
+    <string name="drive_own_client_hint">Optional: an OAuth client of type \"Desktop app\" from your own Google Cloud project.</string>
+    <string name="drive_client_id">Client ID</string>
+    <string name="drive_client_secret">Client secret</string>
+    <string name="drive_state_queued">Waiting to upload</string>
+    <string name="drive_state_uploading">Uploading to Drive…</string>
+    <string name="drive_state_uploaded">In Drive</string>
+    <string name="drive_state_failed">Upload failed</string>
+    <string name="drive_upload">Upload to Drive</string>
+</resources>

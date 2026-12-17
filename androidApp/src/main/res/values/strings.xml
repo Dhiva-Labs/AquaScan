@@ -4,7 +4,31 @@
 
     <!-- Library -->
     <string name="library_title">Documents</string>
-    <string name="library_empty">No documents yet.\nTap Scan to turn paper into a PDF. Everything stays on this phone.</string>
+    <string name="library_empty_title">Scan your first document</string>
+    <string name="library_empty">Turn paper into a clean PDF in seconds. Notes, forms, receipts, whole books: no page limits.</string>
+    <string name="privacy_badge">Offline · No account · No tracking</string>
+    <string name="action_search">Search</string>
+    <string name="search_hint">Search documents</string>
+    <string name="search_none">Nothing matches "%1$s".</string>
+    <string name="action_sort">Sort</string>
+    <string name="sort_newest">Newest first</string>
+    <string name="sort_oldest">Oldest first</string>
+    <string name="sort_name">Name</string>
+    <string name="sort_size">Largest first</string>
+    <string name="view_grid">Grid view</string>
+    <string name="view_list">List view</string>
+    <string name="action_more">More</string>
+    <string name="action_rename">Rename</string>
+    <string name="rename_title">Rename document</string>
+    <string name="rename_failed">Could not rename.</string>
+    <plurals name="doc_count">
+        <item quantity="one">%d document</item>
+        <item quantity="other">%d documents</item>
+    </plurals>
+    <plurals name="doc_details_pages">
+        <item quantity="one">%1$d page · %2$s · %3$s</item>
+        <item quantity="other">%1$d pages · %2$s · %3$s</item>
+    </plurals>
     <string name="action_scan">Scan</string>
     <string name="action_import">Import photos</string>
     <string name="action_share">Share</string>
@@ -29,17 +53,28 @@
     <string name="action_capture">Capture</string>
     <string name="action_done">Done (%1$d)</string>
     <string name="auto_capture">Auto</string>
+    <string name="manual_capture">Manual</string>
     <string name="capture_failed">Could not take the photo.</string>
 
     <!-- Review -->
     <string name="review_title">%1$d pages</string>
-    <string name="review_hint">Tap pages to select them. Edits apply to every selected page.</string>
+    <string name="review_hint">Tap a page to edit it. Long-press to select; hold and drag to move it.</string>
+    <string name="page_of">Page %1$d of %2$d</string>
+    <string name="review_hint_selected">Edits apply to the selected pages only.</string>
+    <string name="selected_count">%1$d selected</string>
+    <string name="action_clear_selection">Clear selection</string>
+    <string name="action_select_none">Select none</string>
+    <string name="action_import_short">Import</string>
+    <plurals name="page_count">
+        <item quantity="one">%d page</item>
+        <item quantity="other">%d pages</item>
+    </plurals>
     <string name="action_add_pages">Add</string>
     <string name="action_export">Save PDF</string>
     <string name="action_rotate">Rotate</string>
     <string name="action_crop">Crop</string>
-    <string name="action_move_left">Move earlier</string>
-    <string name="action_move_right">Move later</string>
+    <string name="action_move_left">Earlier</string>
+    <string name="action_move_right">Later</string>
     <string name="action_duplicate">Duplicate</string>
     <string name="action_undo">Undo</string>
     <string name="action_redo">Redo</string>
@@ -74,6 +109,7 @@
     <string name="export_failed">Could not save the PDF: %1$s</string>
     <string name="export_done">Saved %1$s</string>
     <string name="export_searchable">Searchable text</string>
+    <string name="export_remember">Use these as my defaults</string>
     <string name="export_searchable_hint">Reads the pages on this phone (%1$s) so you can search and copy text in the PDF.</string>
 
     <!-- Text recognition -->
@@ -88,4 +124,38 @@
     <string name="action_save_txt">Save .txt</string>
     <string name="copied">Copied.</string>
     <string name="save_failed">Could not save.</string>
+
+    <!-- Settings -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_appearance">Appearance</string>
+    <string name="settings_theme">Theme</string>
+    <string name="theme_system">System</string>
+    <string name="theme_light">Light</string>
+    <string name="theme_dark">Dark</string>
+    <string name="settings_dynamic">Wallpaper colours</string>
+    <string name="settings_dynamic_hint">Match your phone\'s Material You colours.</string>
+    <string name="settings_accent">Accent colour</string>
+    <string name="settings_accent_hint">Turn off wallpaper colours to pick an accent.</string>
+    <string name="settings_black">Pure black</string>
+    <string name="settings_black_hint">Darker dark theme. Saves battery on OLED screens.</string>
+    <string name="settings_scanning">Scanning</string>
+    <string name="settings_auto_capture">Auto capture</string>
+    <string name="settings_auto_capture_hint">Take the photo by itself when the page is held still.</string>
+    <string name="settings_capture_speed">Auto capture timing</string>
+    <string name="speed_fast">Quick</string>
+    <string name="speed_normal">Normal</string>
+    <string name="speed_careful">Steady</string>
+    <string name="settings_default_filter">Default look for new pages</string>
+    <string name="settings_auto_rotate">Auto rotate pages</string>
+    <string name="settings_auto_rotate_hint">Turns sideways or upside-down pages upright.</string>
+    <string name="settings_haptics">Vibrate on capture</string>
+    <string name="settings_export">PDF defaults</string>
+    <string name="settings_searchable_hint">Add an invisible text layer so you can search and copy text.</string>
+    <string name="settings_about">About</string>
+    <string name="settings_privacy">AquaScan has no internet permission. Your scans never leave this phone unless you share them.</string>
+    <string name="settings_version">Version %1$s · Free and open source (GPL-3.0)</string>
+    <string name="settings_source">Source code on GitHub</string>
+    <string name="settings_reset">Reset settings</string>
+    <string name="settings_reset_text">All settings go back to their defaults. Your documents are not touched.</string>
+    <string name="settings_reset_confirm">Reset</string>
 </resources>

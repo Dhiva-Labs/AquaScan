@@ -7,56 +7,102 @@ import android.content.Intent
 import android.text.format.DateUtils
 import android.text.format.Formatter
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.clickable
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SmallFloatingActionButton
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.material3.LargeTopAppBar
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberTopAppBarState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.foundation.border
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import com.dhivalabs.aquascan.R
 import com.dhivalabs.aquascan.ScanViewModel
+import com.dhivalabs.aquascan.Screen
+import com.dhivalabs.aquascan.SortOrder
+import com.dhivalabs.aquascan.cloud.CloudSync
 import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LibraryScreen(vm: ScanViewModel) {
     val ctx = LocalContext.current
+    val settings = vm.settings
     val pickImages = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { uris ->
         vm.importUris(uris)
     }
+    fun importPhotos() = pickImages.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+
     var saveTarget by remember { mutableStateOf<File?>(null) }
     val saveToDevice = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
         val f = saveTarget
@@ -67,57 +113,144 @@ fun LibraryScreen(vm: ScanViewModel) {
         saveTarget = null
     }
     var toDelete by remember { mutableStateOf<File?>(null) }
+    var toRename by remember { mutableStateOf<File?>(null) }
+    var searching by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
+    var sortMenu by remember { mutableStateOf(false) }
+    val snackbar = remember { SnackbarHostState() }
+    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior(rememberTopAppBarState())
+    BackHandler(enabled = searching) { searching = false; query = "" }
+
+    // Announce a freshly saved PDF once, with a shortcut to share it.
+    val notice = vm.exportNotice
+    LaunchedEffect(notice) {
+        if (notice != null) {
+            vm.exportNotice = null
+            val r = snackbar.showSnackbar(
+                ctx.getString(R.string.export_done, notice.nameWithoutExtension),
+                actionLabel = ctx.getString(R.string.action_share),
+                withDismissAction = true,
+                duration = SnackbarDuration.Long,
+            )
+            if (r == SnackbarResult.ActionPerformed) sharePdf(ctx, notice)
+        }
+    }
+
+    @Suppress("UNUSED_VARIABLE") val count = vm.documents.size  // recompose on library changes
+    val docs = vm.visibleDocuments(query)
 
     Scaffold(
+        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
+        snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
-            TopAppBar(title = {
-                Column {
-                    Text(stringResource(R.string.library_title))
-                    val version = remember {
-                        runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull()
+            LargeTopAppBar(
+                scrollBehavior = scrollBehavior,
+                colors = TopAppBarDefaults.topAppBarColors(scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer),
+                title = {
+                    if (searching) {
+                        TextField(
+                            value = query,
+                            onValueChange = { query = it },
+                            placeholder = { Text(stringResource(R.string.search_hint)) },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            colors = TextFieldDefaults.colors(
+                                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                focusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
+                                unfocusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
+                            ),
+                            shape = CircleShape,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    } else {
+                        Text(stringResource(R.string.library_title))
                     }
-                    if (version != null) Text("v$version", style = MaterialTheme.typography.labelSmall)
-                }
-            })
+                },
+                navigationIcon = {
+                    if (searching) IconAction(R.drawable.ic_arrow_back, stringResource(R.string.action_back)) {
+                        searching = false
+                        query = ""
+                    }
+                },
+                actions = {
+                    if (!searching && vm.documents.isNotEmpty()) {
+                        IconAction(R.drawable.ic_search, stringResource(R.string.action_search)) { searching = true }
+                    }
+                    if (vm.documents.isNotEmpty()) {
+                        Box {
+                            IconAction(R.drawable.ic_sort, stringResource(R.string.action_sort)) { sortMenu = true }
+                            DropdownMenu(expanded = sortMenu, onDismissRequest = { sortMenu = false }) {
+                                for (o in SortOrder.entries) {
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(o.label())) },
+                                        trailingIcon = { if (settings.sort == o) Ic(R.drawable.ic_check, null) },
+                                        onClick = { settings.sort = o; sortMenu = false },
+                                    )
+                                }
+                            }
+                        }
+                        IconAction(
+                            if (settings.grid) R.drawable.ic_list else R.drawable.ic_grid,
+                            stringResource(if (settings.grid) R.string.view_list else R.string.view_grid),
+                        ) { settings.grid = !settings.grid }
+                    }
+                    vm.cloud?.TopBarAction()
+                    IconAction(R.drawable.ic_settings, stringResource(R.string.settings_title)) { vm.go(Screen.Settings) }
+                },
+            )
         },
         floatingActionButton = {
-            ExtendedFloatingActionButton(onClick = { vm.startScan() }) { Text(stringResource(R.string.action_scan)) }
+            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (vm.documents.isNotEmpty()) {
+                    SmallFloatingActionButton(onClick = { importPhotos() }) {
+                        Ic(R.drawable.ic_photos, stringResource(R.string.action_import))
+                    }
+                }
+                ExtendedFloatingActionButton(
+                    onClick = { vm.startScan() },
+                    icon = { Ic(R.drawable.ic_camera, null) },
+                    text = { Text(stringResource(R.string.action_scan)) },
+                    expanded = docs.size < 4 || scrollBehavior.state.collapsedFraction < 0.5f,
+                    modifier = Modifier.pressScale(),
+                )
+            }
         },
     ) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
-            vm.busyMessage?.let { msg ->
-                LinearProgressIndicator(Modifier.fillMaxWidth())
-                if (msg.isNotEmpty()) Text(msg, Modifier.padding(16.dp))
-            }
-            Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                OutlinedButton(onClick = {
-                    pickImages.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                }) { Text(stringResource(R.string.action_import)) }
-            }
-            if (vm.documents.isEmpty()) {
-                Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
-                    Text(
-                        stringResource(R.string.library_empty),
-                        textAlign = TextAlign.Center,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+            AnimatedVisibility(vm.busyMessage != null) { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+            when {
+                vm.documents.isEmpty() -> EmptyLibrary(onScan = { vm.startScan() }, onImport = { importPhotos() })
+                docs.isEmpty() -> Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
+                    Text(stringResource(R.string.search_none, query), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-            } else {
-                LazyColumn(Modifier.fillMaxSize()) {
-                    items(vm.documents, key = { it.path }) { f ->
-                        DocumentRow(
-                            file = f,
-                            highlighted = f == vm.lastExport,
-                            onOpen = { openPdf(ctx, f) },
-                            onShare = { sharePdf(ctx, f) },
-                            onSave = {
-                                saveTarget = f
-                                saveToDevice.launch(f.name)
-                            },
-                            onDelete = { toDelete = f },
+                else -> LazyVerticalGrid(
+                    columns = if (settings.grid) GridCells.Adaptive(150.dp) else GridCells.Fixed(1),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 120.dp),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (settings.grid) 20.dp else 8.dp),
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        Text(
+                            pluralStringResource(R.plurals.doc_count, docs.size, docs.size),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
                         )
-                        HorizontalDivider()
+                    }
+                    items(docs, key = { it.path }) { f ->
+                        val actions = DocActions(
+                            open = { openPdf(ctx, f) },
+                            share = { sharePdf(ctx, f) },
+                            save = { saveTarget = f; saveToDevice.launch(f.name) },
+                            rename = { toRename = f },
+                            delete = { toDelete = f },
+                            cloud = vm.cloud,
+                            file = f,
+                        )
+                        if (settings.grid) DocumentCard(vm, f, f == vm.lastExport, actions, Modifier.animateItem())
+                        else DocumentRow(vm, f, f == vm.lastExport, actions, Modifier.animateItem())
                     }
                 }
             }
@@ -127,6 +260,7 @@ fun LibraryScreen(vm: ScanViewModel) {
     toDelete?.let { f ->
         AlertDialog(
             onDismissRequest = { toDelete = null },
+            icon = { Ic(R.drawable.ic_delete, null) },
             title = { Text(stringResource(R.string.delete_confirm_title)) },
             text = { Text(stringResource(R.string.delete_confirm_text, f.nameWithoutExtension)) },
             confirmButton = {
@@ -138,50 +272,214 @@ fun LibraryScreen(vm: ScanViewModel) {
             dismissButton = { TextButton(onClick = { toDelete = null }) { Text(stringResource(R.string.cancel)) } },
         )
     }
+    toRename?.let { f ->
+        var name by remember(f) { mutableStateOf(f.nameWithoutExtension) }
+        AlertDialog(
+            onDismissRequest = { toRename = null },
+            title = { Text(stringResource(R.string.rename_title)) },
+            text = {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    singleLine = true,
+                    label = { Text(stringResource(R.string.export_name)) },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                )
+            },
+            confirmButton = {
+                TextButton(enabled = name.isNotBlank(), onClick = {
+                    if (!vm.renameDocument(f, name)) Toast.makeText(ctx, R.string.rename_failed, Toast.LENGTH_SHORT).show()
+                    toRename = null
+                }) { Text(stringResource(R.string.action_rename)) }
+            },
+            dismissButton = { TextButton(onClick = { toRename = null }) { Text(stringResource(R.string.cancel)) } },
+        )
+    }
 }
 
+private class DocActions(
+    val open: () -> Unit,
+    val share: () -> Unit,
+    val save: () -> Unit,
+    val rename: () -> Unit,
+    val delete: () -> Unit,
+    val cloud: CloudSync?,
+    val file: File,
+)
+
 @Composable
-private fun DocumentRow(
-    file: File,
-    highlighted: Boolean,
-    onOpen: () -> Unit,
-    onShare: () -> Unit,
-    onSave: () -> Unit,
-    onDelete: () -> Unit,
-) {
-    val ctx = LocalContext.current
-    var menu by remember { mutableStateOf(false) }
-    Row(
-        Modifier.fillMaxWidth().clickable(onClick = onOpen).padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
+private fun EmptyLibrary(onScan: () -> Unit, onImport: () -> Unit) {
+    Column(
+        Modifier.fillMaxSize().padding(32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
     ) {
-        Column(Modifier.weight(1f)) {
-            Text(
-                file.nameWithoutExtension,
-                style = MaterialTheme.typography.titleMedium,
-                color = if (highlighted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-            )
-            Text(
-                stringResource(
-                    R.string.doc_details,
-                    DateUtils.getRelativeTimeSpanString(file.lastModified()).toString(),
-                    Formatter.formatShortFileSize(ctx, file.length()),
-                ),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+        Box(
+            Modifier.size(112.dp).background(MaterialTheme.colorScheme.primaryContainer, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Ic(R.drawable.ic_pdf, null, Modifier.size(52.dp), tint = MaterialTheme.colorScheme.onPrimaryContainer)
         }
-        TextButton(onClick = onShare) { Text(stringResource(R.string.action_share)) }
-        Spacer(Modifier.width(4.dp))
-        Box {
-            TextButton(onClick = { menu = true }) { Text("⋮") }
-            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                DropdownMenuItem(text = { Text(stringResource(R.string.action_open)) }, onClick = { menu = false; onOpen() })
-                DropdownMenuItem(text = { Text(stringResource(R.string.action_save_to_device)) }, onClick = { menu = false; onSave() })
-                DropdownMenuItem(text = { Text(stringResource(R.string.action_delete)) }, onClick = { menu = false; onDelete() })
+        Spacer(Modifier.height(24.dp))
+        Text(stringResource(R.string.library_empty_title), style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
+        Spacer(Modifier.height(8.dp))
+        Text(
+            stringResource(R.string.library_empty),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(24.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Button(onClick = onScan) {
+                Ic(R.drawable.ic_camera, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(stringResource(R.string.action_scan))
+            }
+            FilledTonalButton(onClick = onImport) {
+                Ic(R.drawable.ic_photos, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(stringResource(R.string.action_import))
+            }
+        }
+        Spacer(Modifier.height(32.dp))
+        Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = CircleShape) {
+            Row(Modifier.padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Ic(R.drawable.ic_lock, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.width(8.dp))
+                Text(stringResource(R.string.privacy_badge), style = MaterialTheme.typography.labelMedium)
             }
         }
     }
+}
+
+@Composable
+private fun PdfThumb(vm: ScanViewModel, f: File, modifier: Modifier) {
+    val bmp by produceState(vm.cachedPdfThumb(f), vm.pdfThumbKey(f)) { value = vm.pdfThumbnail(f) }
+    Box(modifier.background(MaterialTheme.colorScheme.surfaceContainerHighest), contentAlignment = Alignment.Center) {
+        val b = bmp
+        if (b != null) {
+            Image(b.asImageBitmap(), null, contentScale = ContentScale.Crop, alignment = Alignment.TopCenter, modifier = Modifier.fillMaxSize())
+        } else {
+            Ic(R.drawable.ic_pdf, null, Modifier.size(32.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun detailsText(vm: ScanViewModel, f: File): String {
+    val ctx = LocalContext.current
+    val pages by produceState(0, vm.pdfThumbKey(f)) { value = vm.pdfPageCount(f) }
+    val size = Formatter.formatShortFileSize(ctx, f.length())
+    val date = DateUtils.getRelativeTimeSpanString(f.lastModified()).toString()
+    return if (pages > 0) pluralStringResource(R.plurals.doc_details_pages, pages, pages, size, date)
+    else stringResource(R.string.doc_details, date, size)
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun DocumentCard(vm: ScanViewModel, f: File, highlighted: Boolean, a: DocActions, modifier: Modifier) {
+    var menu by remember { mutableStateOf(false) }
+    // A document is shown as its first page: paper, lifted off the surface.
+    Column(modifier.fillMaxWidth().pressScale(0.96f).combinedClickable(interactionSource = null, indication = null, onClick = a.open, onLongClick = { menu = true })) {
+        PdfThumb(
+            vm, f,
+            Modifier.fillMaxWidth().aspectRatio(0.78f)
+                .shadow(if (highlighted) 10.dp else 3.dp, PaperShape)
+                .then(if (highlighted) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, PaperShape) else Modifier)
+                .clip(PaperShape),
+        )
+        Row(Modifier.padding(start = 2.dp, top = 10.dp), verticalAlignment = Alignment.Top) {
+            Column(Modifier.weight(1f).padding(top = 2.dp)) {
+                Text(
+                    f.nameWithoutExtension,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    detailsText(vm, f),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                a.cloud?.statusText(f)?.let {
+                    Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                }
+            }
+            Box {
+                IconAction(R.drawable.ic_more_vert, stringResource(R.string.action_more)) { menu = true }
+                DocMenu(menu, { menu = false }, a)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun DocumentRow(vm: ScanViewModel, f: File, highlighted: Boolean, a: DocActions, modifier: Modifier) {
+    var menu by remember { mutableStateOf(false) }
+    Card(
+        modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = if (highlighted) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
+        ),
+    ) {
+        Row(
+            Modifier.pressScale(0.98f).combinedClickable(onClick = a.open, onLongClick = { menu = true }).padding(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            PdfThumb(vm, f, Modifier.size(width = 50.dp, height = 66.dp).shadow(2.dp, PaperShape).clip(PaperShape))
+            Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
+                Text(f.nameWithoutExtension, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    detailsText(vm, f),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                a.cloud?.statusText(f)?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                }
+            }
+            IconAction(R.drawable.ic_share, stringResource(R.string.action_share), onClick = a.share)
+            Box {
+                IconAction(R.drawable.ic_more_vert, stringResource(R.string.action_more)) { menu = true }
+                DocMenu(menu, { menu = false }, a)
+            }
+        }
+    }
+}
+
+@Composable
+private fun DocMenu(expanded: Boolean, dismiss: () -> Unit, a: DocActions) {
+    DropdownMenu(expanded = expanded, onDismissRequest = dismiss) {
+        @Composable
+        fun item(icon: Int, label: Int, action: () -> Unit) = DropdownMenuItem(
+            text = { Text(stringResource(label)) },
+            leadingIcon = { Ic(icon, null) },
+            onClick = { dismiss(); action() },
+        )
+        item(R.drawable.ic_open, R.string.action_open, a.open)
+        item(R.drawable.ic_share, R.string.action_share, a.share)
+        item(R.drawable.ic_edit, R.string.action_rename, a.rename)
+        item(R.drawable.ic_download, R.string.action_save_to_device, a.save)
+        a.cloud?.let { c ->
+            DropdownMenuItem(
+                text = { Text(c.uploadActionText()) },
+                leadingIcon = { Ic(R.drawable.ic_open, null) },
+                onClick = { dismiss(); c.upload(a.file) },
+            )
+        }
+        item(R.drawable.ic_delete, R.string.action_delete, a.delete)
+    }
+}
+
+fun SortOrder.label(): Int = when (this) {
+    SortOrder.NEWEST -> R.string.sort_newest
+    SortOrder.OLDEST -> R.string.sort_oldest
+    SortOrder.NAME -> R.string.sort_name
+    SortOrder.SIZE -> R.string.sort_size
 }
 
 private fun uriFor(ctx: Context, f: File) = FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", f)

@@ -11,3 +11,5 @@ local.properties
 .gradle/
 # OCR models are fetched by scripts/fetch-ocr-models.py, not committed.
 androidApp/src/main/assets/ocr/
+# Google OAuth client for local cloud builds (scripts/set-oauth-client.sh).
+oauth-client.env
