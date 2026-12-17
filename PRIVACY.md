@@ -1,0 +1,65 @@
+# AquaScan privacy policy
+
+*Last updated 16 December 2026*
+
+AquaScan is a free, open-source document scanner by Dhiva Labs. It turns photos of pages into
+PDFs on your device. This policy explains what it does with your data, including Google user
+data when you connect Google Drive. The general Dhiva Labs policy is at
+<https://dhivalabs.com/privacy.html>.
+
+## On your device
+
+Scanning, page detection, image cleanup, text recognition (OCR) and PDF creation all run on
+your device. AquaScan has no account, no ads, no analytics and no telemetry. Your photos and
+documents stay in AquaScan's private app storage until you share them, save them elsewhere or
+upload them.
+
+The **offline** build (F-Droid, and the default build) has no internet permission at all, so
+nothing can leave your device.
+
+## Google Drive (cloud build only, optional)
+
+### The one permission it asks for
+
+When you choose *Connect* in AquaScan's Drive settings, AquaScan requests a single Google
+permission, `https://www.googleapis.com/auth/drive.file`. It lets AquaScan see, create and
+update only the files and folders AquaScan itself creates in your Drive. AquaScan cannot see
+any other file in your Drive.
+
+### What it accesses
+
+- The PDFs you upload, or that it uploads for you when *Upload new PDFs automatically* is on.
+- The copies it creates in a folder named AquaScan in your Drive, with their names, sizes and
+  checksums, which it uses to confirm an upload is complete.
+
+### Where your data goes
+
+Directly between your device and Google's servers. Dhiva Labs runs no server for AquaScan and
+never receives your documents, file names, sign-in tokens or any other Google user data.
+
+### What is stored on your device
+
+Your Google sign-in token, encrypted with a key held in your device's Android Keystore, and a
+small record of which documents were uploaded. Both stay on your device.
+
+### No sharing or other use
+
+AquaScan does not sell, share or transfer Google user data to anyone, does not use it for
+advertising, and does not use it to develop, improve or train AI or machine-learning models.
+
+### Removing access
+
+Choose *Disconnect* in AquaScan's Drive settings, or revoke access at any time at
+<https://myaccount.google.com/permissions>. Disconnecting, deleting a document in AquaScan or
+uninstalling AquaScan never deletes anything from your Drive.
+
+### Limited Use
+
+AquaScan's use and transfer to any other app of information received from Google APIs will
+adhere to the
+[Google API Services User Data Policy](https://developers.google.com/terms/api-services-user-data-policy),
+including the Limited Use requirements.
+
+## Contact
+
+Questions: <reachout@dhivalabs.com> · Dhiva Labs, Chennai, India

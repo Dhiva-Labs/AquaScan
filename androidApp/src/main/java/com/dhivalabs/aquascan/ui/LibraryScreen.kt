@@ -86,6 +86,7 @@ import com.dhivalabs.aquascan.R
 import com.dhivalabs.aquascan.ScanViewModel
 import com.dhivalabs.aquascan.Screen
 import com.dhivalabs.aquascan.SortOrder
+import com.dhivalabs.aquascan.cloud.CloudSync
 import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -188,6 +189,7 @@ fun LibraryScreen(vm: ScanViewModel) {
                             stringResource(if (settings.grid) R.string.view_list else R.string.view_grid),
                         ) { settings.grid = !settings.grid }
                     }
+                    vm.cloud?.TopBarAction()
                     IconAction(R.drawable.ic_settings, stringResource(R.string.settings_title)) { vm.go(Screen.Settings) }
                 },
             )
@@ -237,6 +239,8 @@ fun LibraryScreen(vm: ScanViewModel) {
                             save = { saveTarget = f; saveToDevice.launch(f.name) },
                             rename = { toRename = f },
                             delete = { toDelete = f },
+                            cloud = vm.cloud,
+                            file = f,
                         )
                         if (settings.grid) DocumentCard(vm, f, f == vm.lastExport, actions, Modifier.animateItem())
                         else DocumentRow(vm, f, f == vm.lastExport, actions, Modifier.animateItem())
@@ -292,6 +296,8 @@ private class DocActions(
     val save: () -> Unit,
     val rename: () -> Unit,
     val delete: () -> Unit,
+    val cloud: CloudSync?,
+    val file: File,
 )
 
 @Composable
@@ -390,6 +396,9 @@ private fun DocumentCard(vm: ScanViewModel, f: File, highlighted: Boolean, a: Do
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    a.cloud?.statusText(f)?.let {
+                        Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                    }
                 }
                 Box {
                     IconAction(R.drawable.ic_more_vert, stringResource(R.string.action_more)) { menu = true }
@@ -422,6 +431,9 @@ private fun DocumentRow(vm: ScanViewModel, f: File, highlighted: Boolean, a: Doc
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                a.cloud?.statusText(f)?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                }
             }
             IconAction(R.drawable.ic_share, stringResource(R.string.action_share), onClick = a.share)
             Box {
@@ -445,6 +457,13 @@ private fun DocMenu(expanded: Boolean, dismiss: () -> Unit, a: DocActions) {
         item(R.drawable.ic_share, R.string.action_share, a.share)
         item(R.drawable.ic_edit, R.string.action_rename, a.rename)
         item(R.drawable.ic_download, R.string.action_save_to_device, a.save)
+        a.cloud?.let { c ->
+            DropdownMenuItem(
+                text = { Text(c.uploadActionText()) },
+                leadingIcon = { Ic(R.drawable.ic_open, null) },
+                onClick = { dismiss(); c.upload(a.file) },
+            )
+        }
         item(R.drawable.ic_delete, R.string.action_delete, a.delete)
     }
 }

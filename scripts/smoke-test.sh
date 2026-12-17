@@ -30,6 +30,14 @@ sleep 6
 # tree, the process and the log.
 dump library
 
+# Cloud build: open the Google Drive dialog once and close it.
+if tap library "Drive"; then
+  sleep 2; dump drive
+  if grep -q 'Google Drive' smoke/drive.xml 2>/dev/null; then echo "Drive dialog opened"; else echo "Drive dialog did not open"; fi
+  adb shell input keyevent KEYCODE_BACK
+  sleep 1
+fi
+
 # Settings: open, flip the theme to dark and back, return.
 if tap library "Settings"; then
   sleep 3; dump settings

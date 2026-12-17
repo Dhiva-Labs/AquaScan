@@ -41,6 +41,38 @@ android {
         }
     }
 
+    // Two builds of the same app:
+    //  - offline: no INTERNET permission at all (F-Droid, and the default).
+    //  - cloud:   adds optional upload to the user's own Google Drive.
+    // The Google OAuth client ("Desktop app" type, like CloudDrop's) comes from
+    // oauth-client.env (scripts/set-oauth-client.sh), the AQUASCAN_GOOGLE_CLIENT_ID/
+    // SECRET environment variables or Gradle properties at build time; without
+    // one, users can enter their own in the app.
+    flavorDimensions += "network"
+    productFlavors {
+        create("offline") {
+            dimension = "network"
+            isDefault = true
+        }
+        create("cloud") {
+            dimension = "network"
+            // oauth-client.env (gitignored) is written by scripts/set-oauth-client.sh.
+            val clientFile = rootProject.file("oauth-client.env")
+            val fromFile = if (clientFile.exists()) {
+                clientFile.readLines().mapNotNull { line ->
+                    line.trim().split("=", limit = 2).takeIf { it.size == 2 }?.let { it[0].trim() to it[1].trim() }
+                }.toMap()
+            } else emptyMap()
+            fun setting(name: String): String {
+                val env = name.uppercase().replace('.', '_')
+                return (providers.gradleProperty(name).orNull ?: System.getenv(env)?.takeIf { it.isNotBlank() } ?: fromFile[env] ?: "")
+                    .replace("\\", "").replace("\"", "")
+            }
+            buildConfigField("String", "GOOGLE_CLIENT_ID", "\"${setting("aquascan.google_client_id")}\"")
+            buildConfigField("String", "GOOGLE_CLIENT_SECRET", "\"${setting("aquascan.google_client_secret")}\"")
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
