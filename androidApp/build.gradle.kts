@@ -73,6 +73,19 @@ android {
         }
     }
 
+    // Debug and beta test APKs are signed with a key kept in the repo, so every
+    // new test APK, from CI or from any computer, installs over the previous
+    // one instead of being refused as a conflict. Debug-only key; store builds
+    // are signed separately.
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
