@@ -101,6 +101,10 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import kotlinx.coroutines.launch
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.height
 import kotlin.math.PI
 import kotlin.math.sin
 import kotlin.math.hypot
@@ -193,14 +197,14 @@ private fun CameraContent(vm: ScanViewModel) {
         }
         progress = 0f
         scope.launch {
-            flash.snapTo(0.55f)
-            flash.animateTo(0f, tween(260, easing = Motion.EmphasizedDecelerate))
+            flash.snapTo(0.45f)
+            flash.animateTo(0f, tween(160, delayMillis = Motion.CaptureFlashMs, easing = Motion.EmphasizedDecelerate))
         }
         scope.launch {
             fly.snapTo(0f)
-            fly.animateTo(1f, tween(520, easing = Motion.Emphasized))
-            stackBump.snapTo(1.18f)
-            stackBump.animateTo(1f, Motion.bouncy())
+            fly.animateTo(1f, tween(Motion.CaptureFlightMs, easing = FastOutSlowInEasing))
+            stackBump.snapTo(1.16f)
+            stackBump.animateTo(1f, Motion.stackBump())
         }
         if (vm.settings.haptics) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
         val file = vm.storage.newOriginal()
@@ -295,7 +299,10 @@ private fun CameraContent(vm: ScanViewModel) {
     }
 
     val accent = MaterialTheme.colorScheme.primary
-    val lock = Tide.Buoy
+    val sem = Aqua.colors
+    val ready = sem.captureEdgeReady
+    val lock = sem.captureEdgeLock
+    val scrim = sem.cameraScrimDark
     @Suppress("UNUSED_VARIABLE") val revision = vm.revision  // recompose when pages are added
     val pages = vm.document.pages
     // Read per-frame state only where it is drawn, so a new outline redraws
@@ -325,7 +332,8 @@ private fun CameraContent(vm: ScanViewModel) {
                 lineTo(pts[6], pts[7])
                 close()
             }
-            val tint = lerp(accent, lock, p)
+            // Aqua while looking, amber from 70% on: the shot is about to fire.
+            val tint = lerp(ready, lock, (p / 0.7f).coerceIn(0f, 1f))
             drawPath(path, tint.copy(alpha = 0.10f))
             // Hold-to-capture fills the page like water rising in a glass.
             if (p > 0f) {
@@ -334,7 +342,7 @@ private fun CameraContent(vm: ScanViewModel) {
                 val left = minOf(pts[0], pts[2], pts[4], pts[6])
                 val right = maxOf(pts[0], pts[2], pts[4], pts[6])
                 val level = bottom - (bottom - top) * p
-                val amp = 6.dp.toPx() * (1f - p * 0.6f)
+                val amp = 5.dp.toPx() * (1f - p)
                 val water = Path().apply {
                     moveTo(left, bottom)
                     var x = left
@@ -350,11 +358,11 @@ private fun CameraContent(vm: ScanViewModel) {
                 }
                 clipPath(path) { drawPath(water, tint.copy(alpha = 0.32f)) }
             }
-            drawPath(path, tint, style = Stroke(width = (2.5f + 1.5f * p).dp.toPx(), join = StrokeJoin.Round))
+            drawPath(path, tint, style = Stroke(width = 2.5f.dp.toPx(), join = StrokeJoin.Round))
             for (i in 0 until 4) {
                 val c = Offset(pts[2 * i], pts[2 * i + 1])
-                drawCircle(Color.White, 6.dp.toPx(), c)
-                drawCircle(tint, 3.5f.dp.toPx(), c)
+                drawCircle(tint.copy(alpha = 0.2f), 9.dp.toPx(), c)
+                drawCircle(tint, 5.dp.toPx(), c)
             }
         }
         // The captured page shrinks along its outline into the page stack.
@@ -374,14 +382,14 @@ private fun CameraContent(vm: ScanViewModel) {
                 }
                 close()
             }
-            drawPath(path, Color.White.copy(alpha = 0.85f * (1f - t * 0.4f)))
-            drawPath(path, accent, style = Stroke(2.dp.toPx()))
+            drawPath(path, Color.White.copy(alpha = 0.85f * (1f - t * 0.8f)))
+            drawPath(path, ready.copy(alpha = 1f - t * 0.8f), style = Stroke(2.dp.toPx()))
         }
         Box(Modifier.fillMaxSize().graphicsLayer { alpha = flash.value }.background(Color.White))
 
         // Top: close, light and auto capture.
         Row(
-            Modifier.align(Alignment.TopCenter).fillMaxWidth().statusBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp),
+            Modifier.align(Alignment.TopCenter).fillMaxWidth().statusBarsPadding().padding(horizontal = 16.dp, vertical = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             RoundIcon(R.drawable.ic_close, stringResource(R.string.cancel), active = false) { vm.back() }
@@ -402,46 +410,63 @@ private fun CameraContent(vm: ScanViewModel) {
                 leadingIcon = { Ic(R.drawable.ic_auto, null, Modifier.size(18.dp)) },
                 shape = CircleShape,
                 colors = FilterChipDefaults.filterChipColors(
-                    containerColor = Color.Black.copy(alpha = 0.45f),
+                    containerColor = scrim.copy(alpha = 0.68f),
                     labelColor = Color.White,
-                    iconColor = Color.White,
-                    selectedContainerColor = accent,
-                    selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
-                    selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimary,
+                    iconColor = lock,
+                    selectedContainerColor = scrim.copy(alpha = 0.68f),
+                    selectedLabelColor = Color.White,
+                    selectedLeadingIconColor = ready,
                 ),
-                border = null,
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                modifier = Modifier.height(40.dp),
             )
         }
 
+        // Status sits under the controls, never over the page.
         AnimatedContent(
             targetState = hint,
             transitionSpec = {
-                (fadeIn(tween(220)) + slideInVertically(tween(260, easing = Motion.EmphasizedDecelerate)) { it / 2 }) togetherWith
+                (fadeIn(tween(220)) + slideInVertically(tween(260, easing = Motion.EmphasizedDecelerate)) { -it / 2 }) togetherWith
                     (fadeOut(tween(140)) + slideOutVertically(tween(180)) { -it / 2 })
             },
-            modifier = Modifier.align(Alignment.Center),
+            modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 16.dp + 48.dp + 12.dp),
             label = "hint",
         ) { h ->
-            Text(
-                stringResource(h),
-                color = Color.White,
-                style = MaterialTheme.typography.titleSmall,
-                modifier = Modifier
-                    .background(Color.Black.copy(alpha = 0.5f), CircleShape)
-                    .padding(horizontal = 18.dp, vertical = 9.dp),
-            )
+            Row(
+                Modifier
+                    .background(scrim.copy(alpha = 0.76f), CircleShape)
+                    .border(1.dp, Color.White.copy(alpha = 0.14f), CircleShape)
+                    .padding(start = 12.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                when (h) {
+                    R.string.camera_hint_next -> Ic(R.drawable.ic_check, null, Modifier.size(16.dp), tint = sem.captureSuccess)
+                    R.string.camera_hint_found -> Box(Modifier.size(10.dp).border(2.dp, lock, CircleShape))
+                    R.string.camera_hint_manual -> Box(Modifier.size(8.dp).background(ready, CircleShape))
+                    else -> {
+                        val pulse by wave.animateFloat(1f, 0.45f, infiniteRepeatable(tween(650), RepeatMode.Reverse), label = "dot")
+                        Box(Modifier.size(8.dp).graphicsLayer { alpha = pulse; scaleX = 0.8f + 0.2f * pulse; scaleY = scaleX }.background(ready, CircleShape))
+                    }
+                }
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    stringResource(h),
+                    color = if (h == R.string.camera_hint_next) sem.captureSuccess else Color.White,
+                    style = MaterialTheme.typography.labelLarge,
+                )
+            }
         }
 
         // Bottom: page stack with count, shutter with the hold ring, done.
         Row(
             Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.7f))))
+                .background(Brush.verticalGradient(listOf(Color.Transparent, scrim.copy(alpha = 0.9f))))
                 .navigationBarsPadding().padding(start = 24.dp, end = 24.dp, top = 28.dp, bottom = 20.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
-                Modifier.size(width = 52.dp, height = 64.dp)
+                Modifier.size(width = 46.dp, height = 58.dp)
                     .onGloballyPositioned { stackRect = it.boundsInRoot() }
                     .graphicsLayer { scaleX = stackBump.value; scaleY = stackBump.value }
                     .pressScale()
@@ -451,11 +476,14 @@ private fun CameraContent(vm: ScanViewModel) {
                 // A second sheet peeks out behind the top one once there are two pages.
                 if (pages.size > 1) {
                     Box(
-                        Modifier.fillMaxSize().graphicsLayer { rotationZ = -7f; translationX = -4.dp.toPx() }
-                            .background(Color.White.copy(alpha = 0.55f), PaperShape),
+                        Modifier.fillMaxSize().graphicsLayer { rotationZ = -5f; translationX = -3.dp.toPx() }
+                            .background(Color.White.copy(alpha = 0.55f), RoundedCornerShape(3.dp)),
                     )
                 }
-                Box(Modifier.fillMaxSize().clip(PaperShape).background(Color.White.copy(alpha = 0.18f))) {
+                Box(
+                    Modifier.fillMaxSize().clip(RoundedCornerShape(3.dp)).background(Color.White.copy(alpha = 0.18f))
+                        .border(1.5.dp, Color.White, RoundedCornerShape(3.dp)),
+                ) {
                     if (last != null) PageImage(vm, last, ContentScale.Crop, Modifier.fillMaxSize())
                 }
                 if (pages.isNotEmpty()) {
@@ -470,7 +498,7 @@ private fun CameraContent(vm: ScanViewModel) {
             }
             val captureLabel = stringResource(R.string.action_capture)
             Box(
-                Modifier.size(84.dp)
+                Modifier.size(76.dp)
                     .semantics { contentDescription = captureLabel }
                     .pressScale(0.88f)
                     .clip(CircleShape)
@@ -483,22 +511,22 @@ private fun CameraContent(vm: ScanViewModel) {
                     drawCircle(Color.White, radius = size.minDimension / 2 - stroke / 2, style = Stroke(stroke))
                     if (p > 0f) {
                         drawArc(
-                            lerp(accent, lock, p), -90f, 360f * p, useCenter = false,
+                            lerp(ready, lock, (p / 0.7f).coerceIn(0f, 1f)), -90f, 360f * p, useCenter = false,
                             topLeft = Offset(stroke / 2, stroke / 2),
                             size = androidx.compose.ui.geometry.Size(size.width - stroke, size.height - stroke),
                             style = Stroke(stroke, cap = StrokeCap.Round),
                         )
                     }
-                    drawCircle(Color.White, radius = (size.minDimension / 2 - stroke * 2.2f) * (if (busy) 0.86f else 1f))
+                    drawCircle(Color.White, radius = 30.dp.toPx() * (if (busy) 0.86f else 1f))
                 }
             }
             Button(
                 onClick = { vm.finishCamera() },
                 enabled = pages.isNotEmpty(),
-                modifier = Modifier.pressScale(),
+                modifier = Modifier.height(48.dp).pressScale(),
                 colors = ButtonDefaults.buttonColors(disabledContainerColor = Color.White.copy(alpha = 0.15f), disabledContentColor = Color.White.copy(alpha = 0.5f)),
             ) {
-                Text(stringResource(R.string.action_done, pages.size))
+                Text(stringResource(R.string.action_done, pages.size), style = MaterialTheme.typography.labelLarge)
             }
         }
     }
@@ -508,12 +536,13 @@ private fun CameraContent(vm: ScanViewModel) {
 @Composable
 private fun RoundIcon(icon: Int, description: String, active: Boolean, onClick: () -> Unit) {
     Box(
-        Modifier.size(44.dp).clip(CircleShape)
-            .background(if (active) MaterialTheme.colorScheme.primary else Color.Black.copy(alpha = 0.45f))
+        Modifier.size(48.dp).clip(CircleShape)
+            .background(if (active) Aqua.colors.captureEdgeLock else Aqua.colors.cameraScrimDark.copy(alpha = 0.68f))
+            .border(1.dp, Color.White.copy(alpha = if (active) 0f else 0.14f), CircleShape)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Ic(icon, description, Modifier.size(22.dp), tint = if (active) MaterialTheme.colorScheme.onPrimary else Color.White)
+        Ic(icon, description, Modifier.size(22.dp), tint = if (active) Color(0xFF301800) else Color.White)
     }
 }
 

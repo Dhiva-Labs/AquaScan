@@ -9,15 +9,19 @@ import com.dhivalabs.aquascan.core.ScanFilter
 
 enum class ThemeMode { SYSTEM, LIGHT, DARK }
 
-/** Accent colours used when Material You (wallpaper colours) is off or unavailable. */
-enum class Accent(val light: Long, val dark: Long) {
-    AQUA(0xFF0E7C86, 0xFF7FD3DB),
-    OCEAN(0xFF2B5EA7, 0xFFA9C7FF),
-    FOREST(0xFF2E7D32, 0xFF94D89A),
-    VIOLET(0xFF6750A4, 0xFFD0BCFF),
-    SUNSET(0xFFB3541E, 0xFFFFB68F),
-    ROSE(0xFFB0305C, 0xFFFFB1C5),
-    SLATE(0xFF4A5A6A, 0xFFB8C8DA),
+/**
+ * Accent colours used when Material You (wallpaper colours) is off or
+ * unavailable: primary and primary container for light and dark
+ * ("Sunlit Vellum & Calm Water" spec). All pass 5.7:1 (light) / 7.4:1 (dark).
+ */
+enum class Accent(val light: Long, val lightContainer: Long, val dark: Long, val darkContainer: Long) {
+    AQUA(0xFF006B6F, 0xFFB2EFF1, 0xFF5AD8DC, 0xFF004F52),
+    OCEAN(0xFF1B5AA6, 0xFFD5E3FF, 0xFFA6C8FF, 0xFF00448A),
+    FOREST(0xFF1D6D3B, 0xFFB7F1C2, 0xFF89D99B, 0xFF005228),
+    VIOLET(0xFF654EA3, 0xFFE9DDFF, 0xFFD0BCFF, 0xFF4D3689),
+    SUNSET(0xFFA84A16, 0xFFFFDBCA, 0xFFFFB691, 0xFF7E3204),
+    ROSE(0xFFA62655, 0xFFFFD9E2, 0xFFFFB1C6, 0xFF7F113D),
+    SLATE(0xFF3F5566, 0xFFD2E5F5, 0xFFB6CADB, 0xFF283D4D),
 }
 
 enum class PageSizeOption(val size: PageSize) {
@@ -27,7 +31,7 @@ enum class PageSizeOption(val size: PageSize) {
 }
 
 /** How long the page must be held still before auto capture fires. */
-enum class CaptureSpeed(val holdMs: Long) { FAST(550), NORMAL(900), CAREFUL(1400) }
+enum class CaptureSpeed(val holdMs: Long) { FAST(650), NORMAL(1000), CAREFUL(1400) }
 
 enum class SortOrder { NEWEST, OLDEST, NAME, SIZE }
 

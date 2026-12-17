@@ -44,6 +44,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
@@ -92,23 +93,28 @@ fun SettingsScreen(vm: ScanViewModel) {
                 val accentsEnabled = !(s.dynamicColor && dynamicColorAvailable)
                 Label(R.string.settings_accent)
                 Row(
-                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).alpha(if (accentsEnabled) 1f else 0.4f),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).alpha(if (accentsEnabled) 1f else 0.45f),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     for (a in Accent.entries) {
                         val c = Color(if (dark) a.dark else a.light)
+                        val ringColor = MaterialTheme.colorScheme.onSurface
                         val chosen = s.accent == a && accentsEnabled
+                        // 40 dp swatch in a 48 dp touch box; the chosen one gets an outer ring.
                         Box(
-                            Modifier.size(44.dp).background(c, CircleShape)
-                                .border(if (chosen) 3.dp else 0.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
+                            Modifier.size(48.dp).pressScale(0.9f)
+                                .border(if (chosen) 2.5.dp else 0.dp, if (chosen) ringColor else Color.Transparent, CircleShape)
+                                .clip(CircleShape)
                                 .clickable(enabled = accentsEnabled) { s.accent = a },
                             contentAlignment = Alignment.Center,
                         ) {
-                            if (chosen) Ic(R.drawable.ic_check, null, tint = if (dark) Color.Black else Color.White)
+                            Box(Modifier.size(if (chosen) 36.dp else 40.dp).background(c, CircleShape), contentAlignment = Alignment.Center) {
+                                if (chosen) Ic(R.drawable.ic_check, null, Modifier.size(20.dp), tint = if (dark) Color.Black else Color.White)
+                            }
                         }
                     }
                 }
-                if (!accentsEnabled) Hint(R.string.settings_accent_hint)
+                if (!accentsEnabled) Hint(R.string.using_wallpaper)
                 SwitchRow(R.string.settings_black, R.string.settings_black_hint, s.pureBlack) { s.pureBlack = it }
             }
 
@@ -161,7 +167,9 @@ fun SettingsScreen(vm: ScanViewModel) {
                         }
                     }.padding(vertical = 4.dp),
                 )
-                TextButton(onClick = { confirmReset = true }) { Text(stringResource(R.string.settings_reset)) }
+                TextButton(onClick = { confirmReset = true }) {
+                    Text(stringResource(R.string.settings_reset), color = MaterialTheme.colorScheme.error)
+                }
             }
             Spacer(Modifier.height(24.dp))
         }
@@ -183,11 +191,17 @@ private fun Section(title: Int, content: @Composable () -> Unit) {
     Column {
         Text(
             stringResource(title),
-            style = MaterialTheme.typography.titleSmall,
+            style = MaterialTheme.typography.labelLarge,
             color = MaterialTheme.colorScheme.primary,
             modifier = Modifier.padding(start = 4.dp, bottom = 8.dp),
         )
-        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
+        // Pure black needs a hairline to tell cards from the background.
+        val oled = MaterialTheme.colorScheme.surface == Color.Black
+        Card(
+            shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+            border = if (oled) androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant) else null,
+        ) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) { content() }
         }
     }

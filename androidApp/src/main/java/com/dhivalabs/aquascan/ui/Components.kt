@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -61,9 +62,9 @@ fun IconAction(@DrawableRes id: Int, description: String, enabled: Boolean = tru
 
 /** An icon over a short label, for editing toolbars. */
 @Composable
-fun ToolButton(@DrawableRes id: Int, label: String, enabled: Boolean = true, onClick: () -> Unit) {
+fun ToolButton(@DrawableRes id: Int, label: String, enabled: Boolean = true, tint: Color = Color.Unspecified, onClick: () -> Unit) {
     Column(
-        Modifier.widthIn(min = 64.dp).alpha(if (enabled) 1f else 0.38f)
+        Modifier.widthIn(min = 64.dp).heightIn(min = 48.dp).alpha(if (enabled) 1f else 0.38f)
             .pressScale(0.9f)
             .clip(androidx.compose.foundation.shape.RoundedCornerShape(14.dp))
             .clickable(enabled = enabled, onClick = onClick)
@@ -71,10 +72,11 @@ fun ToolButton(@DrawableRes id: Int, label: String, enabled: Boolean = true, onC
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Ic(id, null, Modifier.size(22.dp))
+        Ic(id, null, Modifier.size(22.dp), tint = tint)
         Text(
             label,
             style = MaterialTheme.typography.labelSmall,
+            color = if (tint == Color.Unspecified) androidx.compose.ui.graphics.Color.Unspecified else tint,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center,
@@ -86,16 +88,16 @@ fun ToolButton(@DrawableRes id: Int, label: String, enabled: Boolean = true, onC
  * Shrinks a little while pressed and springs back on release, so every
  * touch gets an immediate physical answer. Works with any clickable after it.
  */
-fun Modifier.pressScale(pressed: Float = 0.94f): Modifier = composed {
+fun Modifier.pressScale(pressed: Float = 0.95f): Modifier = composed {
     val scale = remember { androidx.compose.animation.core.Animatable(1f) }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     this
         .pointerInput(Unit) {
             awaitEachGesture {
                 awaitFirstDown(requireUnconsumed = false)
-                scope.launch { scale.animateTo(pressed, Motion.snappy()) }
+                scope.launch { scale.animateTo(pressed, Motion.press()) }
                 waitForUpOrCancellation()
-                scope.launch { scale.animateTo(1f, Motion.bouncy()) }
+                scope.launch { scale.animateTo(1f, Motion.press()) }
             }
         }
         .graphicsLayer {
@@ -122,7 +124,7 @@ fun PageImage(
         if (initial != null && !large) return@produceState
         (if (large) vm.preview(page) else vm.thumbnail(page))?.let { value = it }
     }
-    Crossfade(bmp, modifier, animationSpec = tween(220), label = "page") { b ->
+    Crossfade(bmp, modifier, animationSpec = tween(Motion.FilterCrossfadeMs, easing = androidx.compose.animation.core.FastOutSlowInEasing), label = "page") { b ->
         if (b == null) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.5.dp)
