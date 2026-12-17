@@ -56,7 +56,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -76,6 +75,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -84,7 +85,6 @@ import com.dhivalabs.aquascan.ScanViewModel
 import java.util.concurrent.Executors
 import kotlin.math.hypot
 
-private const val HOLD_MS = 900L          // a still outline for this long triggers auto capture
 private const val MISSED_FRAMES = 6        // keep showing the outline through brief detection gaps
 private const val SMOOTHING = 0.45f        // share of each new detection mixed into the shown outline
 
@@ -147,7 +147,8 @@ private fun CameraContent(vm: ScanViewModel) {
     // page is taken away or moved before arming again, like turning a page.
     var armed by remember { mutableStateOf(true) }
     var lastCaptured by remember { mutableStateOf<FloatArray?>(null) }
-    var auto by remember { mutableStateOf(true) }
+    var auto by remember { mutableStateOf(vm.settings.autoCapture) }
+    val holdMs = vm.settings.captureSpeed.holdMs
     var torch by remember { mutableStateOf(false) }
     var camera by remember { mutableStateOf<Camera?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -160,7 +161,7 @@ private fun CameraContent(vm: ScanViewModel) {
         armed = false
         lastCaptured = outline
         progress = 0f
-        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        if (vm.settings.haptics) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
         val file = vm.storage.newOriginal()
         capture.takePicture(
             ImageCapture.OutputFileOptions.Builder(file).build(),
@@ -204,7 +205,7 @@ private fun CameraContent(vm: ScanViewModel) {
             val ref = lastCaptured
             if (ref == null || maxDelta(ref, pts) > 0.10f * diag) armed = true
         }
-        progress = if (auto && armed && !busy) ((now - steadySince).toFloat() / HOLD_MS).coerceIn(0f, 1f) else 0f
+        progress = if (auto && armed && !busy) ((now - steadySince).toFloat() / holdMs).coerceIn(0f, 1f) else 0f
         if (progress >= 1f) takePhoto()
     }
 
@@ -284,23 +285,32 @@ private fun CameraContent(vm: ScanViewModel) {
             Modifier.align(Alignment.TopCenter).fillMaxWidth().statusBarsPadding().padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            TextButton(onClick = { vm.back() }) { Text(stringResource(R.string.cancel), color = Color.White) }
+            RoundIcon(R.drawable.ic_close, stringResource(R.string.cancel), active = false) { vm.back() }
             Spacer(Modifier.weight(1f))
-            FilterChip(
-                selected = torch,
-                onClick = {
-                    torch = !torch
-                    camera?.cameraControl?.enableTorch(torch)
-                },
-                label = { Text(stringResource(R.string.torch)) },
-                colors = FilterChipDefaults.filterChipColors(labelColor = Color.White),
-            )
-            Spacer(Modifier.width(8.dp))
+            RoundIcon(
+                if (torch) R.drawable.ic_flash_on else R.drawable.ic_flash_off,
+                stringResource(R.string.torch),
+                active = torch,
+            ) {
+                torch = !torch
+                camera?.cameraControl?.enableTorch(torch)
+            }
+            Spacer(Modifier.width(12.dp))
             FilterChip(
                 selected = auto,
                 onClick = { auto = !auto },
-                label = { Text(stringResource(R.string.auto_capture)) },
-                colors = FilterChipDefaults.filterChipColors(labelColor = Color.White),
+                label = { Text(stringResource(if (auto) R.string.auto_capture else R.string.manual_capture)) },
+                leadingIcon = { Ic(R.drawable.ic_auto, null, Modifier.size(18.dp)) },
+                shape = CircleShape,
+                colors = FilterChipDefaults.filterChipColors(
+                    containerColor = Color.Black.copy(alpha = 0.45f),
+                    labelColor = Color.White,
+                    iconColor = Color.White,
+                    selectedContainerColor = accent,
+                    selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                    selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimary,
+                ),
+                border = null,
             )
         }
 
@@ -348,8 +358,11 @@ private fun CameraContent(vm: ScanViewModel) {
                     )
                 }
             }
+            val captureLabel = stringResource(R.string.action_capture)
             Box(
-                Modifier.size(80.dp).clip(CircleShape).clickable(enabled = !busy) { takePhoto() },
+                Modifier.size(80.dp).clip(CircleShape)
+                    .semantics { contentDescription = captureLabel }
+                    .clickable(enabled = !busy) { takePhoto() },
                 contentAlignment = Alignment.Center,
             ) {
                 Canvas(Modifier.fillMaxSize()) {
@@ -370,6 +383,19 @@ private fun CameraContent(vm: ScanViewModel) {
                 Text(stringResource(R.string.action_done, pages.size))
             }
         }
+    }
+}
+
+/** A round translucent icon button for the camera overlay. */
+@Composable
+private fun RoundIcon(icon: Int, description: String, active: Boolean, onClick: () -> Unit) {
+    Box(
+        Modifier.size(44.dp).clip(CircleShape)
+            .background(if (active) MaterialTheme.colorScheme.primary else Color.Black.copy(alpha = 0.45f))
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Ic(icon, description, Modifier.size(22.dp), tint = if (active) MaterialTheme.colorScheme.onPrimary else Color.White)
     }
 }
 

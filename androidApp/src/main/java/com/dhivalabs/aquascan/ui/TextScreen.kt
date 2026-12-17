@@ -26,7 +26,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -50,7 +49,7 @@ fun TextScreen(vm: ScanViewModel) {
         topBar = {
             TopAppBar(
                 title = { Text(stringResource(R.string.text_title)) },
-                navigationIcon = { TextButton(onClick = { vm.back() }) { Text(stringResource(R.string.action_back)) } },
+                navigationIcon = { IconAction(R.drawable.ic_arrow_back, stringResource(R.string.action_back)) { vm.back() } },
             )
         },
         bottomBar = {

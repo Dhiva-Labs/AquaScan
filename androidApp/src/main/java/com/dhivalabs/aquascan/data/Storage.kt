@@ -26,10 +26,16 @@ class Storage(root: File) {
 
     /** A file name for a new PDF, made safe and unique. */
     fun newDocument(title: String): File {
-        val base = title.trim().replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_").ifBlank { "Scan" }.take(80)
+        val base = safeName(title)
         var f = File(documents, "$base.pdf")
         var i = 2
         while (f.exists()) f = File(documents, "$base ($i).pdf").also { i++ }
         return f
+    }
+
+    companion object {
+        /** The file name (without .pdf) a title becomes. */
+        fun safeName(title: String): String =
+            title.trim().replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_").ifBlank { "Scan" }.take(80)
     }
 }
