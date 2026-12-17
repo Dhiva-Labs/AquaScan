@@ -56,7 +56,7 @@ jobs:
           # Empty on forks: the app then asks users for their own client.
           AQUASCAN_GOOGLE_CLIENT_ID: ${{ secrets.AQUASCAN_GOOGLE_CLIENT_ID }}
           AQUASCAN_GOOGLE_CLIENT_SECRET: ${{ secrets.AQUASCAN_GOOGLE_CLIENT_SECRET }}
-        run: ./gradlew --stacktrace :androidApp:assembleDebug :androidApp:assembleRelease
+        run: ./gradlew --stacktrace :androidApp:assembleDebug :androidApp:assembleRelease :androidApp:assembleBeta
       - name: Check the offline build requests no internet access
         run: |
           for v in offlineRelease offlineDebug; do
@@ -79,6 +79,17 @@ jobs:
           name: aquascan-cloud-debug-apk
           path: androidApp/build/outputs/apk/cloud/debug/*.apk
           if-no-files-found: error
+      # Optimised test builds (R8, not debuggable): what testers should install.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aquascan-beta-apk
+          path: androidApp/build/outputs/apk/offline/beta/*.apk
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aquascan-cloud-beta-apk
+          path: androidApp/build/outputs/apk/cloud/beta/*.apk
+          if-no-files-found: error
 
   smoke:
     # Installs the debug APK on an emulator, opens the app and fails on a crash.
@@ -94,6 +105,14 @@ jobs:
         with:
           name: aquascan-cloud-debug-apk
           path: apk-cloud
+      - uses: actions/download-artifact@v4
+        with:
+          name: aquascan-beta-apk
+          path: apk-beta
+      - uses: actions/download-artifact@v4
+        with:
+          name: aquascan-cloud-beta-apk
+          path: apk-cloud-beta
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -105,7 +124,7 @@ jobs:
           arch: x86_64
           target: google_apis
           disable-animations: true
-          script: bash scripts/smoke-test.sh apk && bash scripts/smoke-test.sh apk-cloud
+          script: bash scripts/smoke-test.sh apk && bash scripts/smoke-test.sh apk-cloud && bash scripts/smoke-test.sh apk-beta com.dhivalabs.aquascan.beta && bash scripts/smoke-test.sh apk-cloud-beta com.dhivalabs.aquascan.beta
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -4,15 +4,33 @@ package com.dhivalabs.aquascan
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.SeekableTransitionState
+import androidx.compose.animation.core.rememberTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import com.dhivalabs.aquascan.ui.Motion
+import com.dhivalabs.aquascan.ui.PageScreen
+import kotlin.coroutines.cancellation.CancellationException
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import android.graphics.Color as AColor
@@ -44,27 +62,78 @@ class MainActivity : ComponentActivity() {
                 onDispose {}
             }
             AquaScanTheme(vm.settings) {
-                App(vm) { finish() }
+                App(vm)
             }
         }
     }
 }
 
+/** How deep a screen sits; moving deeper slides forward, shallower slides back. */
+private val Screen.depth: Int
+    get() = when (this) {
+        Screen.Library -> 0
+        Screen.Settings, Screen.Review -> 1
+        else -> 2
+    }
+
 @Composable
-private fun App(vm: ScanViewModel, close: () -> Unit) {
-    BackHandler { if (!vm.back()) close() }
-    AnimatedContent(
-        targetState = vm.screen,
-        transitionSpec = { fadeIn() togetherWith fadeOut() },
-        label = "screen",
+private fun App(vm: ScanViewModel) {
+    // A seekable transition lets the back gesture scrub the real animation:
+    // the previous screen slides in under the finger, Android 14+ style.
+    val nav = remember { SeekableTransitionState(vm.screen) }
+    LaunchedEffect(vm.screen) {
+        if (nav.targetState != vm.screen || nav.currentState != vm.screen) nav.animateTo(vm.screen)
+    }
+    PredictiveBackHandler(enabled = vm.canGoBack && !vm.consumesBack) { events ->
+        val target = vm.previousScreen ?: Screen.Library
+        try {
+            events.collect { e -> nav.seekTo(Motion.EmphasizedDecelerate.transform(e.progress) * 0.9f, target) }
+            vm.back()
+        } catch (e: CancellationException) {
+            nav.animateTo(vm.screen)
+            throw e
+        }
+    }
+    // At the root, the system's own back-to-home animation closes the app.
+    val transition = rememberTransition(nav, label = "screen")
+    transition.AnimatedContent(
+        transitionSpec = {
+            val forward = targetState.depth > initialState.depth
+            when {
+                targetState == Screen.Camera -> (
+                    fadeIn(tween(220, easing = Motion.EmphasizedDecelerate)) +
+                        scaleIn(tween(380, easing = Motion.EmphasizedDecelerate), initialScale = 0.9f)
+                    ) togetherWith fadeOut(tween(160))
+                initialState == Screen.Camera -> fadeIn(tween(260, 60)) togetherWith (
+                    fadeOut(tween(220)) + scaleOut(tween(300, easing = Motion.EmphasizedAccelerate), targetScale = 0.94f)
+                    )
+                forward -> (
+                    slideInHorizontally(tween(420, easing = Motion.Emphasized)) { it / 3 } + fadeIn(tween(240, 60))
+                    ) togetherWith (
+                    slideOutHorizontally(tween(420, easing = Motion.Emphasized)) { -it / 6 } + fadeOut(tween(160))
+                    )
+                else -> (
+                    slideInHorizontally(tween(420, easing = Motion.Emphasized)) { -it / 6 } + fadeIn(tween(240))
+                    ) togetherWith (
+                    slideOutHorizontally(tween(420, easing = Motion.Emphasized)) { it / 3 } +
+                        scaleOut(tween(420, easing = Motion.Emphasized), targetScale = 0.94f) + fadeOut(tween(260, 80))
+                    )
+            }.using(SizeTransform(clip = false)).apply {
+                targetContentZIndex = if (forward || targetState == Screen.Camera) 1f else 0f
+            }
+        },
+        contentKey = { it::class },
     ) { s ->
-        when (s) {
-            Screen.Library -> LibraryScreen(vm)
-            Screen.Camera -> CameraScreen(vm)
-            Screen.Review -> ReviewScreen(vm)
-            is Screen.Crop -> CropScreen(vm, s.pageId)
-            Screen.Text -> TextScreen(vm)
-            Screen.Settings -> SettingsScreen(vm)
+        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+            when (s) {
+                Screen.Library -> LibraryScreen(vm)
+                Screen.Camera -> CameraScreen(vm)
+                Screen.Review -> ReviewScreen(vm)
+                is Screen.Crop -> CropScreen(vm, s.pageId)
+                is Screen.Page -> PageScreen(vm, s.pageId)
+                Screen.Text -> TextScreen(vm)
+                Screen.Settings -> SettingsScreen(vm)
+            }
         }
     }
 }

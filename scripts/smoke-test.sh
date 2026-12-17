@@ -3,8 +3,8 @@
 # take a photo, open the review and fail on any crash.
 set -u
 APK_DIR=${1:-apk}
-PKG=com.dhivalabs.aquascan
-mkdir -p smoke
+PKG=${2:-com.dhivalabs.aquascan}
+rm -rf smoke/*.xml; mkdir -p smoke
 
 # dump NAME: saves the current UI tree as smoke/NAME.xml
 dump() {
@@ -24,7 +24,7 @@ tap() {
 
 adb install -r -g "$(ls "$APK_DIR"/*.apk | head -1)"
 adb logcat -c
-adb shell am start -W -n $PKG/.MainActivity
+adb shell am start -W -n $PKG/com.dhivalabs.aquascan.MainActivity
 sleep 6
 # FLAG_SECURE blocks screenshots in the app, so the checks rely on the UI
 # tree, the process and the log.

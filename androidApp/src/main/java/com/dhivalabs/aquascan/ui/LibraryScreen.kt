@@ -7,6 +7,7 @@ import android.content.Intent
 import android.text.format.DateUtils
 import android.text.format.Formatter
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -57,6 +58,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.material3.LargeTopAppBar
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberTopAppBarState
@@ -70,6 +72,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.foundation.border
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
@@ -114,7 +118,8 @@ fun LibraryScreen(vm: ScanViewModel) {
     var query by remember { mutableStateOf("") }
     var sortMenu by remember { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
-    val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior(rememberTopAppBarState())
+    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior(rememberTopAppBarState())
+    BackHandler(enabled = searching) { searching = false; query = "" }
 
     // Announce a freshly saved PDF once, with a shortcut to share it.
     val notice = vm.exportNotice
@@ -138,8 +143,9 @@ fun LibraryScreen(vm: ScanViewModel) {
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
-            TopAppBar(
+            LargeTopAppBar(
                 scrollBehavior = scrollBehavior,
+                colors = TopAppBarDefaults.topAppBarColors(scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer),
                 title = {
                     if (searching) {
                         TextField(
@@ -158,7 +164,7 @@ fun LibraryScreen(vm: ScanViewModel) {
                             modifier = Modifier.fillMaxWidth(),
                         )
                     } else {
-                        Text(stringResource(R.string.app_name), fontWeight = FontWeight.SemiBold)
+                        Text(stringResource(R.string.library_title))
                     }
                 },
                 navigationIcon = {
@@ -205,7 +211,8 @@ fun LibraryScreen(vm: ScanViewModel) {
                     onClick = { vm.startScan() },
                     icon = { Ic(R.drawable.ic_camera, null) },
                     text = { Text(stringResource(R.string.action_scan)) },
-                    expanded = docs.size < 4 || scrollBehavior.state.contentOffset > -40f,
+                    expanded = docs.size < 4 || scrollBehavior.state.collapsedFraction < 0.5f,
+                    modifier = Modifier.pressScale(),
                 )
             }
         },
@@ -218,10 +225,10 @@ fun LibraryScreen(vm: ScanViewModel) {
                     Text(stringResource(R.string.search_none, query), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 else -> LazyVerticalGrid(
-                    columns = if (settings.grid) GridCells.Adaptive(156.dp) else GridCells.Fixed(1),
-                    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 120.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(if (settings.grid) 12.dp else 8.dp),
+                    columns = if (settings.grid) GridCells.Adaptive(150.dp) else GridCells.Fixed(1),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 120.dp),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (settings.grid) 20.dp else 8.dp),
                     modifier = Modifier.fillMaxSize(),
                 ) {
                     item(span = { GridItemSpan(maxLineSpan) }) {
@@ -373,37 +380,37 @@ private fun detailsText(vm: ScanViewModel, f: File): String {
 @Composable
 private fun DocumentCard(vm: ScanViewModel, f: File, highlighted: Boolean, a: DocActions, modifier: Modifier) {
     var menu by remember { mutableStateOf(false) }
-    Card(
-        modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(
-            containerColor = if (highlighted) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
-        ),
-    ) {
-        Column(Modifier.combinedClickable(onClick = a.open, onLongClick = { menu = true })) {
-            PdfThumb(vm, f, Modifier.fillMaxWidth().aspectRatio(0.85f).clip(MaterialTheme.shapes.medium))
-            Row(Modifier.padding(start = 12.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        f.nameWithoutExtension,
-                        style = MaterialTheme.typography.titleSmall,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        detailsText(vm, f),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    a.cloud?.statusText(f)?.let {
-                        Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                    }
+    // A document is shown as its first page: paper, lifted off the surface.
+    Column(modifier.fillMaxWidth().pressScale(0.96f).combinedClickable(interactionSource = null, indication = null, onClick = a.open, onLongClick = { menu = true })) {
+        PdfThumb(
+            vm, f,
+            Modifier.fillMaxWidth().aspectRatio(0.78f)
+                .shadow(if (highlighted) 10.dp else 3.dp, PaperShape)
+                .then(if (highlighted) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, PaperShape) else Modifier)
+                .clip(PaperShape),
+        )
+        Row(Modifier.padding(start = 2.dp, top = 10.dp), verticalAlignment = Alignment.Top) {
+            Column(Modifier.weight(1f).padding(top = 2.dp)) {
+                Text(
+                    f.nameWithoutExtension,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    detailsText(vm, f),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                a.cloud?.statusText(f)?.let {
+                    Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                 }
-                Box {
-                    IconAction(R.drawable.ic_more_vert, stringResource(R.string.action_more)) { menu = true }
-                    DocMenu(menu, { menu = false }, a)
-                }
+            }
+            Box {
+                IconAction(R.drawable.ic_more_vert, stringResource(R.string.action_more)) { menu = true }
+                DocMenu(menu, { menu = false }, a)
             }
         }
     }
@@ -420,10 +427,10 @@ private fun DocumentRow(vm: ScanViewModel, f: File, highlighted: Boolean, a: Doc
         ),
     ) {
         Row(
-            Modifier.combinedClickable(onClick = a.open, onLongClick = { menu = true }).padding(10.dp),
+            Modifier.pressScale(0.98f).combinedClickable(onClick = a.open, onLongClick = { menu = true }).padding(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            PdfThumb(vm, f, Modifier.size(width = 52.dp, height = 68.dp).clip(MaterialTheme.shapes.small))
+            PdfThumb(vm, f, Modifier.size(width = 50.dp, height = 66.dp).shadow(2.dp, PaperShape).clip(PaperShape))
             Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
                 Text(f.nameWithoutExtension, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(

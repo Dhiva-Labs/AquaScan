@@ -12,12 +12,9 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -42,7 +39,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -66,14 +62,11 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -82,6 +75,24 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.platform.LocalViewConfiguration
+import androidx.compose.ui.zIndex
+import kotlinx.coroutines.withTimeoutOrNull
 import com.dhivalabs.aquascan.PageSizeOption
 import com.dhivalabs.aquascan.Quality
 import com.dhivalabs.aquascan.R
@@ -104,6 +115,12 @@ fun ReviewScreen(vm: ScanViewModel) {
         vm.importUris(uris)
     }
     val selecting = selected.isNotEmpty()
+    // Back leaves selection first, then the screen.
+    DisposableEffect(selecting) {
+        vm.consumesBack = selecting
+        onDispose { vm.consumesBack = false }
+    }
+    BackHandler(enabled = selecting) { selected.clear() }
 
     Scaffold(
         topBar = {
@@ -173,22 +190,7 @@ fun ReviewScreen(vm: ScanViewModel) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
             )
-            LazyVerticalGrid(
-                columns = GridCells.Adaptive(140.dp),
-                contentPadding = PaddingValues(12.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.fillMaxSize(),
-            ) {
-                itemsIndexed(pages, key = { _, p -> p.id }) { index, page ->
-                    PageTile(
-                        vm, page, index + 1, page.id in selected,
-                        onClick = { vm.toggleSelect(page.id) },
-                        onLongClick = { vm.go(Screen.Crop(page.id)) },
-                        modifier = Modifier.animateItem(),
-                    )
-                }
-            }
+            ReorderableGrid(vm, pages, selected)
         }
     }
 
@@ -216,59 +218,155 @@ fun ReviewScreen(vm: ScanViewModel) {
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+/**
+ * Page grid. Tap a page to open it; long-press to select; long-press and
+ * drag to move it, with the other pages flowing out of the way.
+ */
+@Composable
+private fun ReorderableGrid(vm: ScanViewModel, pages: List<Page>, selected: MutableList<String>) {
+    val haptics = LocalHapticFeedback.current
+    val grid = rememberLazyGridState()
+    val order = remember { mutableStateListOf<String>() }
+    var dragging by remember { mutableStateOf<String?>(null) }
+    var dragStart by remember { mutableIntStateOf(-1) }
+    var finger by remember { mutableStateOf(Offset.Zero) }
+    var grab by remember { mutableStateOf(Offset.Zero) }
+    if (dragging == null) {
+        val ids = pages.map { it.id }
+        if (order.toList() != ids) { order.clear(); order.addAll(ids) }
+    }
+    val byId = pages.associateBy { it.id }
+    val longPressMs = LocalViewConfiguration.current.longPressTimeoutMillis
+
+    fun itemAt(pos: Offset) = grid.layoutInfo.visibleItemsInfo.firstOrNull {
+        pos.x >= it.offset.x && pos.x < it.offset.x + it.size.width &&
+            pos.y >= it.offset.y && pos.y < it.offset.y + it.size.height
+    }
+
+    LazyVerticalGrid(
+        state = grid,
+        columns = GridCells.Adaptive(132.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
+        modifier = Modifier.fillMaxSize().pointerInput(Unit) {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                val early = withTimeoutOrNull(longPressMs) { waitForUpOrCancellation() ?: Unit }
+                if (early != null) return@awaitEachGesture  // a tap (handled by the tile) or a scroll
+                val hit = itemAt(down.position) ?: return@awaitEachGesture
+                val id = hit.key as? String ?: return@awaitEachGesture
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                dragging = id
+                dragStart = order.indexOf(id)
+                finger = down.position
+                grab = down.position - Offset(hit.offset.x.toFloat(), hit.offset.y.toFloat())
+                var moved = false
+                while (true) {
+                    // Initial pass: the tile underneath must not see this as a tap.
+                    val ev = awaitPointerEvent(PointerEventPass.Initial)
+                    val c = ev.changes.firstOrNull { it.id == down.id } ?: break
+                    if (!c.pressed) { c.consume(); break }
+                    val d = c.positionChange()
+                    c.consume()
+                    if (d == Offset.Zero) continue
+                    finger += d
+                    if (!moved && (finger - down.position).getDistance() > viewConfiguration.touchSlop) moved = true
+                    val over = itemAt(finger)?.key as? String
+                    val from = order.indexOf(id)
+                    val to = over?.let { order.indexOf(it) } ?: -1
+                    if (to >= 0 && to != from) {
+                        order.add(to, order.removeAt(from))
+                        haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                    }
+                }
+                val end = order.indexOf(id)
+                if (!moved) {
+                    vm.toggleSelect(id)
+                } else if (end != dragStart && end >= 0) {
+                    vm.movePage(dragStart, end)
+                }
+                dragging = null
+            }
+        },
+    ) {
+        itemsIndexed(order.toList(), key = { _, id -> id }) { index, id ->
+            val page = byId[id] ?: return@itemsIndexed
+            val isDragged = dragging == id
+            val mod = if (isDragged) Modifier.zIndex(1f).graphicsLayer {
+                // Follow the finger wherever the slot moves to.
+                val slot = grid.layoutInfo.visibleItemsInfo.firstOrNull { it.key == id }
+                if (slot != null) {
+                    translationX = finger.x - grab.x - slot.offset.x
+                    translationY = finger.y - grab.y - slot.offset.y
+                }
+            } else Modifier.animateItem(placementSpec = Motion.offset)
+            PageTile(
+                vm, page, index + 1,
+                isSelected = id in selected,
+                lifted = isDragged,
+                selecting = selected.isNotEmpty(),
+                onClick = { if (selected.isNotEmpty()) vm.toggleSelect(id) else vm.go(Screen.Page(id)) },
+                modifier = mod,
+            )
+        }
+    }
+}
+
 @Composable
 private fun PageTile(
     vm: ScanViewModel,
     page: Page,
     number: Int,
     isSelected: Boolean,
+    lifted: Boolean,
+    selecting: Boolean,
     onClick: () -> Unit,
-    onLongClick: () -> Unit,
     modifier: Modifier,
 ) {
-    val haptics = LocalHapticFeedback.current
-    val key = vm.thumbKey(page)
-    val bmp by produceState(vm.cachedThumb(page), key) { value = vm.thumbnail(page) }
-    val scale by animateFloatAsState(if (isSelected) 0.92f else 1f, label = "tileScale")
-    val borderWidth by animateDpAsState(if (isSelected) 3.dp else 1.dp, label = "tileBorder")
-    val shape = MaterialTheme.shapes.medium
-    Box(
-        modifier.aspectRatio(0.72f).scale(scale)
-            .clip(shape)
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            .border(
-                BorderStroke(borderWidth, if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
-                shape,
-            )
-            .combinedClickable(onClick = onClick, onLongClick = {
-                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                onLongClick()
-            })
-            .padding(6.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        val b = bmp
-        if (b == null) CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 3.dp) else Image(
-            b.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Fit,
-            modifier = Modifier.fillMaxSize().clip(MaterialTheme.shapes.extraSmall),
-        )
-        Surface(
-            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest,
-            contentColor = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-            shape = CircleShape,
-            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 4.dp),
-        ) { Text("$number", Modifier.padding(horizontal = 10.dp, vertical = 2.dp), style = MaterialTheme.typography.labelMedium) }
-        AnimatedVisibility(
-            isSelected,
-            enter = scaleIn() + fadeIn(),
-            exit = scaleOut() + fadeOut(),
-            modifier = Modifier.align(Alignment.TopEnd),
+    val scale by animateFloatAsState(
+        when {
+            lifted -> 1.06f
+            isSelected -> 0.92f
+            else -> 1f
+        },
+        Motion.bouncy(), label = "tileScale",
+    )
+    val elevation by animateDpAsState(if (lifted) 14.dp else 2.dp, label = "tileLift")
+    val ring by animateDpAsState(if (isSelected) 3.dp else 0.dp, label = "tileRing")
+    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(
+            Modifier.aspectRatio(0.72f)
+                .graphicsLayer { scaleX = scale; scaleY = scale }
+                .shadow(elevation, PaperShape)
+                .background(MaterialTheme.colorScheme.surfaceContainerLowest, PaperShape)
+                .border(ring, MaterialTheme.colorScheme.primary, PaperShape)
+                .clip(PaperShape)
+                .clickable(onClick = onClick),
         ) {
-            Box(Modifier.background(MaterialTheme.colorScheme.surface, CircleShape)) {
-                Ic(R.drawable.ic_check_circle, null, Modifier.size(26.dp), tint = MaterialTheme.colorScheme.primary)
+            PageImage(vm, page, ContentScale.Fit, Modifier.fillMaxSize())
+            androidx.compose.animation.AnimatedVisibility(
+                selecting,
+                enter = scaleIn(Motion.bouncy()) + fadeIn(),
+                exit = scaleOut() + fadeOut(),
+                modifier = Modifier.align(Alignment.TopEnd).padding(6.dp),
+            ) {
+                Box(
+                    Modifier.size(24.dp)
+                        .background(if (isSelected) MaterialTheme.colorScheme.primary else Color.Black.copy(alpha = 0.25f), CircleShape)
+                        .border(2.dp, Color.White, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (isSelected) Ic(R.drawable.ic_check, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onPrimary)
+                }
             }
         }
+        Text(
+            "$number",
+            style = MaterialTheme.typography.labelMedium,
+            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 6.dp),
+        )
     }
 }
 
