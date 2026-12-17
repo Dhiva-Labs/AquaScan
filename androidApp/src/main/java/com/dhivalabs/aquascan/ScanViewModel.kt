@@ -23,6 +23,7 @@ import com.dhivalabs.aquascan.core.PageSize
 import com.dhivalabs.aquascan.core.Quad
 import com.dhivalabs.aquascan.core.ScanDocument
 import com.dhivalabs.aquascan.core.ScanImage
+import com.dhivalabs.aquascan.core.ScanFilter
 import com.dhivalabs.aquascan.core.exportPdf
 import com.dhivalabs.aquascan.core.render
 import com.dhivalabs.aquascan.core.ocr.OcrLanguage
@@ -35,6 +36,8 @@ import com.dhivalabs.aquascan.data.toBitmap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -48,6 +51,7 @@ sealed interface Screen {
     data object Camera : Screen
     data object Review : Screen
     data class Crop(val pageId: String) : Screen
+    data class Page(val pageId: String) : Screen
     data object Text : Screen
     data object Settings : Screen
 }
@@ -72,6 +76,14 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
         private set
     private val backStack = ArrayDeque<Screen>()
 
+    /** Number of screens under the current one; Compose reads it to enable the back gesture. */
+    private var stackDepth by mutableIntStateOf(0)
+    val canGoBack: Boolean get() = stackDepth > 0
+    val previousScreen: Screen? get() = if (stackDepth > 0) backStack.lastOrNull() else null
+
+    /** Set by a screen that handles back itself (e.g. to leave selection mode). */
+    var consumesBack by mutableStateOf(false)
+
     var document = newDocument()
         private set
 
@@ -93,7 +105,8 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
     private val thumbs = object : LruCache<String, Bitmap>(24 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap) = value.byteCount
     }
-    private val renderLock = Mutex()
+    // Native rendering is thread-safe; two at a time keeps tiles flowing without starving the UI.
+    private val renderSlots = Semaphore(2)
 
     // Text recognition --------------------------------------------------------
 
@@ -125,18 +138,23 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
 
     fun go(next: Screen) {
         backStack.addLast(screen)
+        stackDepth = backStack.size
         screen = next
     }
 
     /** Returns false when there is nowhere to go back to (the activity should close). */
     fun back(): Boolean {
         val prev = backStack.removeLastOrNull() ?: return false
+        stackDepth = backStack.size
+        consumesBack = false
         screen = prev
         return true
     }
 
     private fun resetTo(s: Screen) {
         backStack.clear()
+        stackDepth = 0
+        consumesBack = false
         screen = s
     }
 
@@ -335,25 +353,84 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
         storage.deleteOriginals(document.pages.map { it.sourceKey })
         document = newDocument()
         selection.clear()
-        thumbs.evictAll()
+        clearCaches()
         revision++
         resetTo(Screen.Library)
     }
 
     // Rendering --------------------------------------------------------------
 
+    private fun clearCaches() {
+        thumbs.evictAll()
+        bases.evictAll()
+        previews.evictAll()
+        synchronized(lastShown) { lastShown.clear() }
+    }
+
     fun thumbKey(p: Page) = "${p.id}:${p.sourceKey}:${p.edit.hashCode()}"
 
     fun cachedThumb(p: Page): Bitmap? = thumbs.get(thumbKey(p))
 
+    /** The last picture shown for each page, kept while a new edit renders so tiles never blink. */
+    private val lastShown = HashMap<String, Bitmap>()
+
+    fun lastThumb(pageId: String): Bitmap? = synchronized(lastShown) { lastShown[pageId] }
+
+    // Decoded, upright small originals by source: a filter or rotation change
+    // re-runs only the cheap native steps, not the JPEG decode.
+    private val bases = object : LruCache<String, ScanImage>(40 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: ScanImage) = value.pixels.size
+    }
+
+    private suspend fun base(key: String, maxPixels: Long): ScanImage? {
+        val k = "$key@$maxPixels"
+        bases.get(k)?.let { return it }
+        return withContext(Dispatchers.IO) {
+            Images.decode(storage.original(key), maxPixels, engine)?.image
+        }?.also { bases.put(k, it) }
+    }
+
     suspend fun thumbnail(p: Page): Bitmap? = withContext(Dispatchers.Default) {
         thumbs.get(thumbKey(p))?.let { return@withContext it }
-        renderLock.withLock {
-            val d = Images.decode(storage.original(p.sourceKey), 700_000L, engine) ?: return@withLock null
-            val bmp = engine.render(d.image, p.edit).toBitmap()
+        renderSlots.withPermit {
+            val img = base(p.sourceKey, 600_000L) ?: return@withPermit null
+            val bmp = engine.render(img, p.edit).toBitmap()
             thumbs.put(thumbKey(p), bmp)
+            synchronized(lastShown) { lastShown[p.id] = bmp }
             bmp
         }
+    }
+
+    // Large pictures for the page viewer; only a few are kept.
+    private val previews = object : LruCache<String, Bitmap>(48 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap) = value.byteCount
+    }
+
+    fun cachedPreview(p: Page): Bitmap? = previews.get(thumbKey(p))
+
+    suspend fun preview(p: Page): Bitmap? = withContext(Dispatchers.Default) {
+        previews.get(thumbKey(p))?.let { return@withContext it }
+        renderSlots.withPermit {
+            val img = base(p.sourceKey, 2_400_000L) ?: return@withPermit null
+            engine.render(img, p.edit).toBitmap().also { previews.put(thumbKey(p), it) }
+        }
+    }
+
+    /** A filtered look of one page, small, for the filter picker. */
+    suspend fun filterSample(p: Page, filter: ScanFilter): Bitmap? = withContext(Dispatchers.Default) {
+        val edit = p.edit.copy(filter = filter)
+        val key = "sample:${p.sourceKey}:${edit.hashCode()}"
+        thumbs.get(key)?.let { return@withContext it }
+        renderSlots.withPermit {
+            val img = base(p.sourceKey, 160_000L) ?: return@withPermit null
+            engine.render(img, edit).toBitmap().also { thumbs.put(key, it) }
+        }
+    }
+
+    /** Moves one page to [to] (drag and drop in the review grid). */
+    fun movePage(from: Int, to: Int) {
+        if (from == to || from !in 0 until document.size || to !in 0 until document.size) return
+        mutate { move(from, to) }
     }
 
     /**
@@ -436,7 +513,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
                 storage.deleteOriginals(doc.pages.map { it.sourceKey })
                 document = newDocument()
                 selection.clear()
-                thumbs.evictAll()
+                clearCaches()
                 revision++
                 refreshLibrary()
                 lastExport = out

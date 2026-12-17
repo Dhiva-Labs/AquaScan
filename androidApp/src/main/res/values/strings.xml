@@ -58,7 +58,8 @@
 
     <!-- Review -->
     <string name="review_title">%1$d pages</string>
-    <string name="review_hint">Edits apply to all pages. Tap pages to pick some; long-press a page to adjust its corners.</string>
+    <string name="review_hint">Tap a page to edit it. Long-press to select; hold and drag to move it.</string>
+    <string name="page_of">Page %1$d of %2$d</string>
     <string name="review_hint_selected">Edits apply to the selected pages only.</string>
     <string name="selected_count">%1$d selected</string>
     <string name="action_clear_selection">Clear selection</string>

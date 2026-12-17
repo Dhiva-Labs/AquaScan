@@ -79,6 +79,16 @@ android {
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
+        // Test builds that run like the store build: R8-optimised, not
+        // debuggable (debuggable Compose is several times slower), signed
+        // with the debug key so they install without a release key.
+        create("beta") {
+            initWith(getByName("release"))
+            signingConfig = signingConfigs.getByName("debug")
+            applicationIdSuffix = ".beta"
+            versionNameSuffix = "-beta"
+            matchingFallbacks += "release"
+        }
     }
 
     compileOptions {
@@ -120,6 +130,10 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.1")
     implementation("androidx.core:core-ktx:1.19.1")
     implementation("androidx.exifinterface:exifinterface:1.4.2")
+    // Installs the Compose/AndroidX baseline profiles ahead of time on
+    // sideloaded and F-Droid installs (no Play cloud profiles there), so
+    // first-run scrolling and animations are compiled, not interpreted.
+    implementation("androidx.profileinstaller:profileinstaller:1.4.1")
 
     // On-device OCR (PaddleOCR models, see scripts/fetch-ocr-models.py).
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.32.0")
