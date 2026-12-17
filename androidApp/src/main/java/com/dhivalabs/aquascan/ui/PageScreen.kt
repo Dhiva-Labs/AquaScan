@@ -35,7 +35,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
@@ -73,7 +74,7 @@ fun PageScreen(vm: ScanViewModel, pageId: String) {
             IconAction(R.drawable.ic_arrow_back, stringResource(R.string.action_back)) { vm.back() }
             Text(
                 stringResource(R.string.page_of, pager.currentPage + 1, pages.size),
-                style = MaterialTheme.typography.titleMedium,
+                style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = Tnum),
                 modifier = Modifier.weight(1f),
             )
             IconAction(R.drawable.ic_undo, stringResource(R.string.action_undo), enabled = vm.document.canUndo) { vm.mutate { undo() } }
@@ -82,7 +83,7 @@ fun PageScreen(vm: ScanViewModel, pageId: String) {
 
         HorizontalPager(
             state = pager,
-            contentPadding = PaddingValues(horizontal = 28.dp),
+            contentPadding = PaddingValues(horizontal = 32.dp),
             pageSpacing = 16.dp,
             key = { pages.getOrNull(it)?.id ?: it },
             modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -92,10 +93,10 @@ fun PageScreen(vm: ScanViewModel, pageId: String) {
             val distance = (pager.currentPage - i + pager.currentPageOffsetFraction).absoluteValue.coerceIn(0f, 1f)
             Box(
                 Modifier.fillMaxSize().padding(vertical = 16.dp).graphicsLayer {
-                    val s = lerp(1f, 0.9f, distance)
+                    val s = lerp(1f, 0.88f, distance)
                     scaleX = s
                     scaleY = s
-                    alpha = lerp(1f, 0.55f, distance)
+                    alpha = lerp(1f, 0.45f, distance)
                 },
                 contentAlignment = Alignment.Center,
             ) {
@@ -104,12 +105,22 @@ fun PageScreen(vm: ScanViewModel, pageId: String) {
                     Modifier.fillMaxSize().clickable(interactionSource = null, indication = null) { vm.go(Screen.Crop(page.id)) },
                     large = true,
                 )
+                if (i == pager.currentPage && pager.currentPage == start) {
+                    Text(
+                        stringResource(R.string.tap_to_crop),
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp)
+                            .background(Aqua.colors.cameraScrimDark.copy(alpha = 0.65f), CircleShape)
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                    )
+                }
             }
         }
 
         Column(
-            Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer)
-                .navigationBarsPadding().padding(top = 14.dp, bottom = 10.dp),
+            Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer, TrayShape)
+                .navigationBarsPadding().padding(top = 16.dp, bottom = 10.dp),
         ) {
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp),
@@ -128,7 +139,7 @@ fun PageScreen(vm: ScanViewModel, pageId: String) {
                 ToolButton(R.drawable.ic_copy, stringResource(R.string.action_duplicate)) {
                     vm.mutate { duplicate(current.id, java.util.UUID.randomUUID().toString()) }
                 }
-                ToolButton(R.drawable.ic_delete, stringResource(R.string.action_delete)) {
+                ToolButton(R.drawable.ic_delete, stringResource(R.string.action_delete), tint = MaterialTheme.colorScheme.error) {
                     val last = pages.size == 1
                     vm.mutate { remove(setOf(current.id)) }
                     if (last) vm.back()
@@ -145,21 +156,20 @@ private fun FilterSwatch(vm: ScanViewModel, page: Page, filter: ScanFilter, sele
         value = vm.filterSample(page, filter)
     }
     val border by animateColorAsState(
-        if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+        if (selected) MaterialTheme.colorScheme.primary else Aqua.colors.paperHairline,
         label = "swatchBorder",
     )
-    val lift by animateFloatAsState(if (selected) 1f else 0f, Motion.bouncy(), label = "swatchLift")
+    val lift by animateFloatAsState(if (selected) 1f else 0f, Motion.swatchLift(), label = "swatchLift")
     Column(
         Modifier.width(64.dp).pressScale(0.9f).clickable(interactionSource = null, indication = null, onClick = onClick),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(
-            Modifier.size(width = 56.dp, height = 72.dp)
+            Modifier.size(width = 54.dp, height = 68.dp)
                 .graphicsLayer { translationY = -4.dp.toPx() * lift }
-                .shadow((2 + 4 * lift).dp, PaperShape)
                 .clip(PaperShape)
-                .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-                .border((1 + lift).dp, border, PaperShape),
+                .background(Aqua.colors.paperSheet)
+                .border((1 + 1.5f * lift).dp, border, PaperShape),
         ) {
             sample?.let { b ->
                 val img = remember(b) { b.asImageBitmap() }
@@ -169,7 +179,7 @@ private fun FilterSwatch(vm: ScanViewModel, page: Page, filter: ScanFilter, sele
         Spacer(Modifier.height(6.dp))
         Text(
             stringResource(filter.label()),
-            style = MaterialTheme.typography.labelMedium,
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = if (selected) androidx.compose.ui.text.font.FontWeight.SemiBold else null),
             color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
         )

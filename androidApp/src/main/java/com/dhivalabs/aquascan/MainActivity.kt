@@ -28,6 +28,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.IntOffset
 import com.dhivalabs.aquascan.ui.Motion
 import com.dhivalabs.aquascan.ui.PageScreen
 import kotlin.coroutines.cancellation.CancellationException
@@ -99,25 +100,21 @@ private fun App(vm: ScanViewModel) {
     transition.AnimatedContent(
         transitionSpec = {
             val forward = targetState.depth > initialState.depth
+            val enter = tween<IntOffset>(Motion.ScreenEnterMs, easing = Motion.EmphasizedDecelerate)
+            val exit = tween<IntOffset>(Motion.ScreenExitMs, easing = Motion.EmphasizedDecelerate)
             when {
                 targetState == Screen.Camera -> (
-                    fadeIn(tween(220, easing = Motion.EmphasizedDecelerate)) +
-                        scaleIn(tween(380, easing = Motion.EmphasizedDecelerate), initialScale = 0.9f)
+                    fadeIn(tween(Motion.CameraOpenMs, easing = Motion.EmphasizedDecelerate)) +
+                        scaleIn(tween(Motion.CameraOpenMs, easing = Motion.EmphasizedDecelerate), initialScale = 0.9f)
                     ) togetherWith fadeOut(tween(160))
-                initialState == Screen.Camera -> fadeIn(tween(260, 60)) togetherWith (
-                    fadeOut(tween(220)) + scaleOut(tween(300, easing = Motion.EmphasizedAccelerate), targetScale = 0.94f)
+                initialState == Screen.Camera -> fadeIn(tween(Motion.ScreenEnterMs, 40)) togetherWith (
+                    fadeOut(tween(Motion.CameraCloseMs, easing = Motion.EmphasizedAccelerate)) +
+                        scaleOut(tween(Motion.CameraCloseMs, easing = Motion.EmphasizedAccelerate), targetScale = 0.9f)
                     )
-                forward -> (
-                    slideInHorizontally(tween(420, easing = Motion.Emphasized)) { it / 3 } + fadeIn(tween(240, 60))
-                    ) togetherWith (
-                    slideOutHorizontally(tween(420, easing = Motion.Emphasized)) { -it / 6 } + fadeOut(tween(160))
-                    )
-                else -> (
-                    slideInHorizontally(tween(420, easing = Motion.Emphasized)) { -it / 6 } + fadeIn(tween(240))
-                    ) togetherWith (
-                    slideOutHorizontally(tween(420, easing = Motion.Emphasized)) { it / 3 } +
-                        scaleOut(tween(420, easing = Motion.Emphasized), targetScale = 0.94f) + fadeOut(tween(260, 80))
-                    )
+                forward -> (slideInHorizontally(enter) { (it * 0.24f).toInt() } + fadeIn(tween(Motion.ScreenEnterMs))) togetherWith
+                    (slideOutHorizontally(exit) { -(it * 0.24f).toInt() } + fadeOut(tween(Motion.ScreenExitMs)))
+                else -> (slideInHorizontally(enter) { -(it * 0.24f).toInt() } + fadeIn(tween(Motion.ScreenEnterMs))) togetherWith
+                    (slideOutHorizontally(exit) { (it * 0.24f).toInt() } + fadeOut(tween(Motion.ScreenExitMs)))
             }.using(SizeTransform(clip = false)).apply {
                 targetContentZIndex = if (forward || targetState == Screen.Camera) 1f else 0f
             }

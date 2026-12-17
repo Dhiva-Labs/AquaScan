@@ -32,6 +32,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.dhivalabs.aquascan.R
 import com.dhivalabs.aquascan.ScanViewModel
 
@@ -96,7 +97,7 @@ fun TextScreen(vm: ScanViewModel) {
                 value = vm.recognizedText,
                 onValueChange = { vm.recognizedText = it },
                 modifier = Modifier.fillMaxWidth().weight(1f).padding(vertical = 8.dp),
-                textStyle = MaterialTheme.typography.bodyLarge,
+                textStyle = MaterialTheme.typography.bodyLarge.copy(lineHeight = 24.sp),
             )
         }
     }
@@ -118,8 +119,16 @@ fun LanguageChips(vm: ScanViewModel, rereadOnChange: Boolean = false) {
                         }
                     }
                 },
-                label = { Text(lang.displayName) },
+                label = { Text(lang.nativeName()) },
+                shape = androidx.compose.foundation.shape.CircleShape,
             )
         }
     }
+}
+
+/** Short native-script name for chips: English, தமிழ், हिन्दी. */
+fun com.dhivalabs.aquascan.core.ocr.OcrLanguage.nativeName(): String = when (code) {
+    "ta" -> "தமிழ்"
+    "hi" -> "हिन्दी"
+    else -> "English"
 }

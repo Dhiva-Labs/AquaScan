@@ -72,7 +72,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.foundation.border
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -203,12 +207,18 @@ fun LibraryScreen(vm: ScanViewModel) {
         floatingActionButton = {
             Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (vm.documents.isNotEmpty()) {
-                    SmallFloatingActionButton(onClick = { importPhotos() }) {
+                    SmallFloatingActionButton(
+                        onClick = { importPhotos() },
+                        shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp),
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        modifier = Modifier.size(48.dp).pressScale(),
+                    ) {
                         Ic(R.drawable.ic_photos, stringResource(R.string.action_import))
                     }
                 }
                 ExtendedFloatingActionButton(
                     onClick = { vm.startScan() },
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
                     icon = { Ic(R.drawable.ic_camera, null) },
                     text = { Text(stringResource(R.string.action_scan)) },
                     expanded = docs.size < 4 || scrollBehavior.state.collapsedFraction < 0.5f,
@@ -225,9 +235,9 @@ fun LibraryScreen(vm: ScanViewModel) {
                     Text(stringResource(R.string.search_none, query), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 else -> LazyVerticalGrid(
-                    columns = if (settings.grid) GridCells.Adaptive(150.dp) else GridCells.Fixed(1),
+                    columns = if (settings.grid) GridCells.Adaptive(152.dp) else GridCells.Fixed(1),
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 120.dp),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalArrangement = Arrangement.spacedBy(if (settings.grid) 20.dp else 8.dp),
                     modifier = Modifier.fillMaxSize(),
                 ) {
@@ -315,10 +325,10 @@ private fun EmptyLibrary(onScan: () -> Unit, onImport: () -> Unit) {
         verticalArrangement = Arrangement.Center,
     ) {
         Box(
-            Modifier.size(112.dp).background(MaterialTheme.colorScheme.primaryContainer, CircleShape),
+            Modifier.size(92.dp).background(MaterialTheme.colorScheme.primaryContainer, CircleShape),
             contentAlignment = Alignment.Center,
         ) {
-            Ic(R.drawable.ic_pdf, null, Modifier.size(52.dp), tint = MaterialTheme.colorScheme.onPrimaryContainer)
+            Ic(R.drawable.ic_pdf, null, Modifier.size(44.dp), tint = MaterialTheme.colorScheme.onPrimaryContainer)
         }
         Spacer(Modifier.height(24.dp))
         Text(stringResource(R.string.library_empty_title), style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
@@ -331,12 +341,12 @@ private fun EmptyLibrary(onScan: () -> Unit, onImport: () -> Unit) {
         )
         Spacer(Modifier.height(24.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Button(onClick = onScan) {
+            Button(onClick = onScan, modifier = Modifier.height(52.dp).pressScale()) {
                 Ic(R.drawable.ic_camera, null, Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
                 Text(stringResource(R.string.action_scan))
             }
-            FilledTonalButton(onClick = onImport) {
+            FilledTonalButton(onClick = onImport, modifier = Modifier.height(52.dp).pressScale()) {
                 Ic(R.drawable.ic_photos, null, Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
                 Text(stringResource(R.string.action_import))
@@ -356,7 +366,7 @@ private fun EmptyLibrary(onScan: () -> Unit, onImport: () -> Unit) {
 @Composable
 private fun PdfThumb(vm: ScanViewModel, f: File, modifier: Modifier) {
     val bmp by produceState(vm.cachedPdfThumb(f), vm.pdfThumbKey(f)) { value = vm.pdfThumbnail(f) }
-    Box(modifier.background(MaterialTheme.colorScheme.surfaceContainerHighest), contentAlignment = Alignment.Center) {
+    Box(modifier.background(Aqua.colors.paperSheet), contentAlignment = Alignment.Center) {
         val b = bmp
         if (b != null) {
             Image(b.asImageBitmap(), null, contentScale = ContentScale.Crop, alignment = Alignment.TopCenter, modifier = Modifier.fillMaxSize())
@@ -380,15 +390,45 @@ private fun detailsText(vm: ScanViewModel, f: File): String {
 @Composable
 private fun DocumentCard(vm: ScanViewModel, f: File, highlighted: Boolean, a: DocActions, modifier: Modifier) {
     var menu by remember { mutableStateOf(false) }
-    // A document is shown as its first page: paper, lifted off the surface.
+    val pages by produceState(0, vm.pdfThumbKey(f)) { value = vm.pdfPageCount(f) }
+    val hairline = Aqua.colors.paperHairline
+    val sheet = Aqua.colors.paperSheet
+    // A document is shown as its first page: flat cut paper with a hairline
+    // (no shadows while scrolling). Several pages show a second sheet's edge.
     Column(modifier.fillMaxWidth().pressScale(0.96f).combinedClickable(interactionSource = null, indication = null, onClick = a.open, onLongClick = { menu = true })) {
-        PdfThumb(
-            vm, f,
-            Modifier.fillMaxWidth().aspectRatio(0.78f)
-                .shadow(if (highlighted) 10.dp else 3.dp, PaperShape)
-                .then(if (highlighted) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, PaperShape) else Modifier)
-                .clip(PaperShape),
-        )
+        Box(
+            Modifier.fillMaxWidth().padding(top = 4.dp).drawBehind {
+                if (pages > 1) {
+                    val inset = 5.dp.toPx()
+                    val top = -3.dp.toPx()
+                    drawRoundRect(sheet.copy(alpha = 0.85f), Offset(inset, top), Size(size.width - 2 * inset, 4.dp.toPx()), CornerRadius(2.dp.toPx()))
+                    drawRoundRect(hairline, Offset(inset, top), Size(size.width - 2 * inset, 4.dp.toPx()), CornerRadius(2.dp.toPx()), style = Stroke(1.dp.toPx()))
+                }
+            },
+        ) {
+            PdfThumb(
+                vm, f,
+                Modifier.fillMaxWidth().aspectRatio(1f / 1.28f)
+                    .border(if (highlighted) 2.dp else 1.dp, if (highlighted) MaterialTheme.colorScheme.primary else hairline, PaperShape)
+                    .clip(PaperShape),
+            )
+            if (highlighted) Text(
+                stringResource(R.string.badge_new),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                modifier = Modifier.align(Alignment.TopStart).padding(8.dp)
+                    .background(MaterialTheme.colorScheme.primaryContainer, CircleShape).padding(horizontal = 8.dp, vertical = 3.dp),
+            )
+            a.cloud?.statusText(f)?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp)
+                        .background(MaterialTheme.colorScheme.secondaryContainer, CircleShape).padding(horizontal = 8.dp, vertical = 3.dp),
+                )
+            }
+        }
         Row(Modifier.padding(start = 2.dp, top = 10.dp), verticalAlignment = Alignment.Top) {
             Column(Modifier.weight(1f).padding(top = 2.dp)) {
                 Text(
@@ -399,14 +439,11 @@ private fun DocumentCard(vm: ScanViewModel, f: File, highlighted: Boolean, a: Do
                 )
                 Text(
                     detailsText(vm, f),
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                a.cloud?.statusText(f)?.let {
-                    Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                }
             }
             Box {
                 IconAction(R.drawable.ic_more_vert, stringResource(R.string.action_more)) { menu = true }
@@ -422,6 +459,7 @@ private fun DocumentRow(vm: ScanViewModel, f: File, highlighted: Boolean, a: Doc
     var menu by remember { mutableStateOf(false) }
     Card(
         modifier.fillMaxWidth(),
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(
             containerColor = if (highlighted) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
         ),
@@ -430,7 +468,7 @@ private fun DocumentRow(vm: ScanViewModel, f: File, highlighted: Boolean, a: Doc
             Modifier.pressScale(0.98f).combinedClickable(onClick = a.open, onLongClick = { menu = true }).padding(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            PdfThumb(vm, f, Modifier.size(width = 50.dp, height = 66.dp).shadow(2.dp, PaperShape).clip(PaperShape))
+            PdfThumb(vm, f, Modifier.size(width = 44.dp, height = 56.dp).border(1.dp, Aqua.colors.paperHairline, PaperShape).clip(PaperShape))
             Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
                 Text(f.nameWithoutExtension, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(

@@ -76,6 +76,11 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
@@ -115,6 +120,10 @@ fun ReviewScreen(vm: ScanViewModel) {
         vm.importUris(uris)
     }
     val selecting = selected.isNotEmpty()
+    val barColor by animateColorAsState(
+        if (selecting) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+        tween(220, easing = FastOutSlowInEasing), label = "bar",
+    )
     // Back leaves selection first, then the screen.
     DisposableEffect(selecting) {
         vm.consumesBack = selecting
@@ -125,9 +134,7 @@ fun ReviewScreen(vm: ScanViewModel) {
     Scaffold(
         topBar = {
             TopAppBar(
-                colors = if (selecting) TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                ) else TopAppBarDefaults.topAppBarColors(),
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = barColor),
                 navigationIcon = {
                     if (selecting) IconAction(R.drawable.ic_close, stringResource(R.string.action_clear_selection)) { selected.clear() }
                     else IconAction(R.drawable.ic_arrow_back, stringResource(R.string.action_back)) { vm.back() }
@@ -184,8 +191,8 @@ fun ReviewScreen(vm: ScanViewModel) {
     ) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
             AnimatedVisibility(vm.busyMessage != null) { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-            Text(
-                stringResource(if (selecting) R.string.review_hint_selected else R.string.review_hint),
+            if (!selecting) Text(
+                stringResource(R.string.review_hint),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
@@ -245,10 +252,10 @@ private fun ReorderableGrid(vm: ScanViewModel, pages: List<Page>, selected: Muta
 
     LazyVerticalGrid(
         state = grid,
-        columns = GridCells.Adaptive(132.dp),
+        columns = GridCells.Adaptive(140.dp),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
         horizontalArrangement = Arrangement.spacedBy(14.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
         modifier = Modifier.fillMaxSize().pointerInput(Unit) {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
@@ -300,7 +307,7 @@ private fun ReorderableGrid(vm: ScanViewModel, pages: List<Page>, selected: Muta
                     translationX = finger.x - grab.x - slot.offset.x
                     translationY = finger.y - grab.y - slot.offset.y
                 }
-            } else Modifier.animateItem(placementSpec = Motion.offset)
+            } else Modifier.animateItem(placementSpec = Motion.reorder)
             PageTile(
                 vm, page, index + 1,
                 isSelected = id in selected,
@@ -324,27 +331,24 @@ private fun PageTile(
     onClick: () -> Unit,
     modifier: Modifier,
 ) {
-    val scale by animateFloatAsState(
-        when {
-            lifted -> 1.06f
-            isSelected -> 0.92f
-            else -> 1f
-        },
-        Motion.bouncy(), label = "tileScale",
+    val scale by animateFloatAsState(if (lifted) 1.04f else 1f, Motion.bouncy(), label = "tileScale")
+    val inner by animateFloatAsState(if (isSelected) 0.94f else 1f, Motion.bouncy(), label = "tileInner")
+    val ring by animateDpAsState(if (isSelected) 2.5.dp else 1.dp, label = "tileRing")
+    val ringColor by animateColorAsState(
+        if (isSelected) MaterialTheme.colorScheme.primary else Aqua.colors.paperHairline, label = "tileRingColor",
     )
-    val elevation by animateDpAsState(if (lifted) 14.dp else 2.dp, label = "tileLift")
-    val ring by animateDpAsState(if (isSelected) 3.dp else 0.dp, label = "tileRing")
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
         Box(
-            Modifier.aspectRatio(0.72f)
+            Modifier.aspectRatio(1f / 1.3f)
                 .graphicsLayer { scaleX = scale; scaleY = scale }
-                .shadow(elevation, PaperShape)
-                .background(MaterialTheme.colorScheme.surfaceContainerLowest, PaperShape)
-                .border(ring, MaterialTheme.colorScheme.primary, PaperShape)
+                // Only the tile in the hand casts a shadow; resting tiles are flat paper.
+                .then(if (lifted) Modifier.shadow(6.dp, PaperShape) else Modifier)
+                .background(Aqua.colors.paperSheet, PaperShape)
+                .border(ring, ringColor, PaperShape)
                 .clip(PaperShape)
                 .clickable(onClick = onClick),
         ) {
-            PageImage(vm, page, ContentScale.Fit, Modifier.fillMaxSize())
+            PageImage(vm, page, ContentScale.Fit, Modifier.fillMaxSize().graphicsLayer { scaleX = inner; scaleY = inner })
             androidx.compose.animation.AnimatedVisibility(
                 selecting,
                 enter = scaleIn(Motion.bouncy()) + fadeIn(),
@@ -362,10 +366,10 @@ private fun PageTile(
             }
         }
         Text(
-            "$number",
-            style = MaterialTheme.typography.labelMedium,
+            "%02d".format(number),
+            style = MaterialTheme.typography.labelSmall,
             color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(top = 6.dp),
+            modifier = Modifier.padding(top = 4.dp),
         )
     }
 }
@@ -383,8 +387,19 @@ private fun EditBar(
     // The chip shows the filter shared by the pages being edited, if any.
     val targets = vm.targets()
     val current = pages.filter { it.id in targets }.map { it.edit.filter }.distinct().singleOrNull()
-    Surface(color = MaterialTheme.colorScheme.surfaceContainer, shadowElevation = 6.dp) {
-        Column(Modifier.navigationBarsPadding().padding(top = 8.dp, bottom = 8.dp)) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = TrayShape,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Column(Modifier.navigationBarsPadding().padding(top = 10.dp, bottom = 8.dp)) {
+            Text(
+                if (sel.isEmpty()) pluralStringResource(R.plurals.applying_all, pages.size, pages.size)
+                else pluralStringResource(R.plurals.applying_selected, sel.size, sel.size),
+                style = MaterialTheme.typography.labelSmall,
+                color = if (sel.isEmpty()) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 8.dp),
+            )
             Row(
                 Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -394,9 +409,14 @@ private fun EditBar(
                         selected = current == f,
                         onClick = { vm.mutate { setFilter(vm.targets(), f) } },
                         label = { Text(stringResource(f.label())) },
-                        leadingIcon = if (current == f) {
-                            { Ic(R.drawable.ic_check, null, Modifier.size(18.dp)) }
-                        } else null,
+                        leadingIcon = { Box(Modifier.size(10.dp).background(f.dot(), CircleShape)) },
+                        shape = CircleShape,
+                        colors = FilterChipDefaults.filterChipColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        ),
+                        border = null,
                     )
                 }
             }
@@ -428,7 +448,7 @@ private fun EditBar(
                         ToolButton(R.drawable.ic_chevron_left, stringResource(R.string.action_move_left)) { vm.moveSelected(-1) }
                         ToolButton(R.drawable.ic_chevron_right, stringResource(R.string.action_move_right)) { vm.moveSelected(1) }
                         ToolButton(R.drawable.ic_copy, stringResource(R.string.action_duplicate)) { vm.duplicateSelected() }
-                        ToolButton(R.drawable.ic_delete, stringResource(R.string.action_delete)) { vm.deleteSelected() }
+                        ToolButton(R.drawable.ic_delete, stringResource(R.string.action_delete), tint = MaterialTheme.colorScheme.error) { vm.deleteSelected() }
                     }
                 }
                 Button(
@@ -443,6 +463,15 @@ private fun EditBar(
             }
         }
     }
+}
+
+/** A tiny swatch of each look, shown inside its chip. */
+fun ScanFilter.dot(): Color = when (this) {
+    ScanFilter.ORIGINAL -> Color(0xFF9AB0B2)
+    ScanFilter.GRAYSCALE -> Color(0xFF767E80)
+    ScanFilter.BLACK_WHITE -> Color(0xFF1E2426)
+    ScanFilter.ENHANCE -> Color(0xFF008B8F)
+    ScanFilter.LIGHTEN -> Color(0xFFD6E3E2)
 }
 
 fun ScanFilter.label(): Int = when (this) {
@@ -493,25 +522,63 @@ private fun ExportSheet(
     var size by remember { mutableStateOf(s.pageSize) }
     var quality by remember { mutableStateOf(s.quality) }
     var keepDefaults by remember { mutableStateOf(false) }
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+    ) {
         Column(
             Modifier.padding(horizontal = 24.dp).padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Text(stringResource(R.string.export_title), style = MaterialTheme.typography.headlineSmall)
+            Row(verticalAlignment = Alignment.Bottom) {
+                Text(stringResource(R.string.export_title), style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
+                Text(
+                    pluralStringResource(R.plurals.page_count, vm.document.size, vm.document.size),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             OutlinedTextField(
                 value = title,
                 onValueChange = { title = it },
                 label = { Text(stringResource(R.string.export_name)) },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                trailingIcon = {
+                    Text(
+                        ".pdf",
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.padding(end = 12.dp)
+                            .background(MaterialTheme.colorScheme.surfaceContainerHighest, CircleShape)
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                    )
+                },
                 modifier = Modifier.fillMaxWidth(),
             )
             Text(stringResource(R.string.export_page_size), style = MaterialTheme.typography.labelLarge)
             Segmented(PageSizeOption.entries, size, { it.label() }) { size = it }
-            Text(stringResource(R.string.export_quality), style = MaterialTheme.typography.labelLarge)
+            Row {
+                Text(stringResource(R.string.export_quality), style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+                // Rough size from measured averages per scanned page at each quality.
+                val perPage = when (quality) {
+                    Quality.SMALL -> 120_000L
+                    Quality.BALANCED -> 260_000L
+                    Quality.HIGH -> 520_000L
+                }
+                val ctx2 = LocalContext.current
+                Text(
+                    stringResource(R.string.estimated_size, android.text.format.Formatter.formatShortFileSize(ctx2, perPage * vm.document.size)),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
             Segmented(Quality.entries, quality, { it.label() }) { quality = it }
-            if (vm.ocrLanguages.isNotEmpty()) {
+            if (vm.ocrLanguages.isNotEmpty()) Column(
+                Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerHigh, androidx.compose.foundation.shape.RoundedCornerShape(16.dp))
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(stringResource(R.string.export_searchable), style = MaterialTheme.typography.bodyLarge)
@@ -525,7 +592,10 @@ private fun ExportSheet(
                 }
                 AnimatedVisibility(searchable && vm.ocrLanguages.size > 1) { LanguageChips(vm) }
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                Modifier.fillMaxWidth().height(48.dp).clickable { keepDefaults = !keepDefaults },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Checkbox(checked = keepDefaults, onCheckedChange = { keepDefaults = it })
                 Text(stringResource(R.string.export_remember), style = MaterialTheme.typography.bodyMedium)
             }
@@ -540,7 +610,7 @@ private fun ExportSheet(
                     onExport(title, size, quality, searchable)
                 },
                 enabled = title.isNotBlank(),
-                modifier = Modifier.fillMaxWidth().height(52.dp),
+                modifier = Modifier.fillMaxWidth().height(52.dp).pressScale(),
             ) {
                 Ic(R.drawable.ic_pdf, null, Modifier.size(20.dp))
                 Spacer(Modifier.width(8.dp))
