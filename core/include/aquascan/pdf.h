@@ -49,12 +49,16 @@ public:
     PdfWriter& operator=(const PdfWriter&) = delete;
 
     bool open(const std::string& path, const PdfOptions& opt = {});
+    // Writes to an open file descriptor from its current position. The
+    // descriptor is duplicated: the caller still owns and closes its own.
+    bool open_fd(int fd, const PdfOptions& opt = {});
     bool add_page(const Image& img, const PageSize& size = {}, const std::vector<TextItem>& text = {});
     bool close();
     int page_count() const { return static_cast<int>(page_ids_.size()); }
     const std::string& error() const { return error_; }
 
 private:
+    bool start(std::FILE* f, const PdfOptions& opt);
     int new_object();
     void begin_object(int id);
     bool write_image_stream(int id, const Image& img, bool bilevel);
