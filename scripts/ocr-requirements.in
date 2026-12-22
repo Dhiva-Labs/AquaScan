@@ -3,4 +3,6 @@
 #     --python-platform x86_64-manylinux_2_28 --generate-hashes -o scripts/ocr-requirements.txt
 paddlepaddle>=3.0,<4
 paddle2onnx==2.1.0
+packaging
 pyyaml
+setuptools
