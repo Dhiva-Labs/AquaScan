@@ -22,6 +22,15 @@ interface ScanEngine {
     /** Downscales so the longest side is at most [maxDim]; for previews and live detection. */
     fun resizeToMax(image: ScanImage, maxDim: Int): ScanImage
 
+    /** Scales down to exactly [width] x [height], averaging so thin strokes survive. Never enlarges. */
+    fun shrink(image: ScanImage, width: Int, height: Int): ScanImage
+
+    /**
+     * Applies a page's edit recipe to its original capture: crop, turn, filter.
+     * The crop is relative (0..1), so any decoded size of the original works.
+     */
+    fun render(original: ScanImage, edit: PageEdit): ScanImage
+
     fun writeJpeg(image: ScanImage, quality: Int, path: String)
 
     /** Opens a streaming PDF: pages are written to disk as they are added. */

@@ -51,8 +51,46 @@ class NativeScanEngine : ScanEngine {
         return NativeBridge.detectBuffer(frame, width, height, channels, rowStride)?.toDetection()
     }
 
-    override fun warp(image: ScanImage, quad: Quad, width: Int, height: Int): ScanImage =
-        NativeBridge.warp(image.pixels, image.width, image.height, image.channels, image.stride, quad.toArray(), width, height)
+    override fun warp(image: ScanImage, quad: Quad, width: Int, height: Int): ScanImage {
+        if (width <= 0 || height <= 0) {
+            return NativeBridge.warp(image.pixels, image.width, image.height, image.channels, image.stride, quad.toArray(), width, height)
+        }
+        val ch = if (image.channels == 1) 1 else 3
+        return output(width, height, ch, "warp") {
+            NativeScan.warp(image.pixels, image.width, image.height, image.channels, quad.toArray(), width, height, it)
+        }
+    }
+
+    override fun shrink(image: ScanImage, width: Int, height: Int): ScanImage {
+        val ch = if (image.channels == 1) 1 else 3
+        return output(width, height, ch, "shrink") {
+            NativeScan.shrink(image.pixels, image.width, image.height, image.channels, width, height, ch, it)
+        }
+    }
+
+    override fun render(original: ScanImage, edit: PageEdit): ScanImage {
+        if (edit == PageEdit()) return original
+        val quad = edit.crop?.toPixels(original.width, original.height)?.toArray()
+        val size = IntArray(3)
+        val rc = NativeScan.renderSize(
+            original.width, original.height, original.channels, quad, edit.rotation, edit.filter.nativeId, 0f, size,
+        )
+        if (rc != 0) throw AquaScanException("render failed (code $rc)")
+        return output(size[0], size[1], size[2], "render") {
+            NativeScan.render(
+                original.pixels, original.width, original.height, original.channels, quad, edit.rotation, edit.filter.nativeId, 0f, it,
+            )
+        }
+    }
+
+    /** Lets native code fill a new image. */
+    private inline fun output(w: Int, h: Int, ch: Int, what: String, fill: (ByteArray) -> Int): ScanImage {
+        if (w <= 0 || h <= 0 || w.toLong() * h * ch > Int.MAX_VALUE - 16) throw AquaScanException("$what: bad size ${w}x$h")
+        val out = ByteArray(w * h * ch)
+        val rc = fill(out)
+        if (rc != 0) throw AquaScanException("$what failed (code $rc)")
+        return ScanImage(w, h, ch, out)
+    }
 
     override fun filter(image: ScanImage, filter: ScanFilter): ScanImage =
         NativeBridge.filter(image.pixels, image.width, image.height, image.channels, image.stride, filter.nativeId)

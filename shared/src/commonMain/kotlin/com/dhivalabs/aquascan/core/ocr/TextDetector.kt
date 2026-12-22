@@ -27,8 +27,11 @@ class TextDetector(
     val unclipRatio: Float = 1.5f,
     val minBoxSize: Float = 3f,
 ) {
-    fun detect(image: ScanImage): List<Quad> {
-        val (input, rw, rh) = preprocess(image, maxSide)
+    /** [shrink] scales a large page down cleanly first; without it the page is sampled directly. */
+    fun detect(image: ScanImage, shrink: ((ScanImage, Int, Int) -> ScanImage)? = null): List<Quad> {
+        val (tw, th) = inputSize(image, maxSide)
+        val small = if (shrink != null && tw <= image.width && th <= image.height) shrink(image, tw, th) else image
+        val (input, rw, rh) = preprocess(small, maxSide)
         val out = model.run(input)
         require(out.shape.size == 4 && out.shape[2] == rh && out.shape[3] == rw) {
             "unexpected detector output ${out.shape.contentToString()}"
@@ -103,11 +106,15 @@ class TextDetector(
         private val MEAN = floatArrayOf(0.406f, 0.456f, 0.485f)
         private val STD = floatArrayOf(0.225f, 0.224f, 0.229f)
 
-        /** Scales to at most [maxSide] with both sides multiples of 32, normalises, NCHW BGR. */
-        fun preprocess(image: ScanImage, maxSide: Int): Triple<Tensor, Int, Int> {
+        /** Model input for a page: at most [maxSide], both sides multiples of 32. */
+        fun inputSize(image: ScanImage, maxSide: Int): Pair<Int, Int> {
             val scale = min(1f, maxSide.toFloat() / max(image.width, image.height))
-            val rw = max(32, ((image.width * scale) / 32f).roundToInt() * 32)
-            val rh = max(32, ((image.height * scale) / 32f).roundToInt() * 32)
+            return max(32, ((image.width * scale) / 32f).roundToInt() * 32) to max(32, ((image.height * scale) / 32f).roundToInt() * 32)
+        }
+
+        /** Scales to [inputSize], normalises, NCHW BGR. */
+        fun preprocess(image: ScanImage, maxSide: Int): Triple<Tensor, Int, Int> {
+            val (rw, rh) = inputSize(image, maxSide)
             val plane = rw * rh
             val data = FloatArray(3 * plane)
             val ch = image.channels

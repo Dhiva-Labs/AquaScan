@@ -17,19 +17,29 @@ endif()
 
 # zlib: system copy on desktop; Android NDK and iOS SDK ship one too.
 find_package(ZLIB REQUIRED)
+set(THREADS_PREFER_PTHREAD_FLAG ON)
+find_package(Threads REQUIRED)
 
 add_library(aquascan
   src/imgproc.cpp
   src/geometry.cpp
+  src/warp.cpp
+  src/render.cpp
   src/detect.cpp
   src/pdf.cpp
   src/jpeg.cpp
   src/capi.cpp
+  src/scan_api.cpp
 )
 target_include_directories(aquascan PUBLIC include)
-target_link_libraries(aquascan PRIVATE ZLIB::ZLIB)
+target_link_libraries(aquascan PRIVATE ZLIB::ZLIB Threads::Threads)
 target_compile_definitions(aquascan PRIVATE AQUASCAN_VERSION="${PROJECT_VERSION}")
 set_target_properties(aquascan PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+
+# Pixel loops are most of the work: Android's release builds default to -O2.
+if(NOT MSVC)
+  target_compile_options(aquascan PRIVATE $<$<CONFIG:Release,RelWithDebInfo>:-O3>)
+endif()
 
 if(MSVC)
   target_compile_options(aquascan PRIVATE /W4)
@@ -45,12 +55,15 @@ if(AQ_SANITIZE AND NOT MSVC)
 endif()
 
 if(AQ_BUILD_JNI)
-  add_library(aquascan_jni SHARED jni/aquascan_jni.cpp)
+  add_library(aquascan_jni SHARED jni/aquascan_jni.cpp jni/scan_jni.cpp)
   if(NOT ANDROID)
     find_package(JNI REQUIRED)
     target_include_directories(aquascan_jni PRIVATE ${JNI_INCLUDE_DIRS})
   endif()
   target_link_libraries(aquascan_jni PRIVATE aquascan)
+  if(ANDROID)
+    target_link_libraries(aquascan_jni PRIVATE jnigraphics)
+  endif()
   set_target_properties(aquascan_jni PROPERTIES CXX_VISIBILITY_PRESET hidden)
 endif()
 
@@ -71,7 +84,9 @@ if(AQ_BUILD_TESTS)
     tests/test_pdf.cpp
     tests/test_jpeg.cpp
     tests/test_capi.cpp
+    tests/test_render.cpp
   )
+  target_include_directories(aq_tests PRIVATE src)
   target_link_libraries(aq_tests PRIVATE aquascan)
   add_test(NAME unit COMMAND aq_tests WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 endif()
