@@ -99,9 +99,8 @@ class Storage(context: Context) {
     fun listDocuments(): List<File> =
         documents.listFiles { f -> f.isFile && f.name.endsWith(".pdf") }.orEmpty().sortedByDescending { it.lastModified() }
 
-    /** The document with this file name that was saved at this time, or null. */
-    fun document(name: String?, saved: String?): File? =
-        listDocuments().firstOrNull { it.name == name && it.lastModified().toString() == saved }
+    /** The document with this file name, or null. */
+    fun document(name: String?): File? = listDocuments().firstOrNull { it.name == name }
 
     /**
      * Saves a new PDF: [write] puts it into the file descriptor it is given.

@@ -25,7 +25,8 @@ class DocumentProvider : ContentProvider() {
     private fun find(uri: Uri): File? {
         val path = uri.pathSegments
         // Looked up in the list of documents, so no path can lead anywhere else.
-        return if (path.size == 3 && path[0] == FOLDER) AquaScanApp.storage.document(name = path[2], saved = path[1]) else null
+        if (path.size != 3 || path[0] != FOLDER) return null
+        return AquaScanApp.storage.document(path[2])?.takeIf { it.lastModified().toString() == path[1] }
     }
 
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
