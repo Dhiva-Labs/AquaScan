@@ -36,7 +36,9 @@ def app(command: str, data: bytes | None = None, ok: bool = True) -> bytes:
 
 
 def files(folder: str) -> list[str]:
-    return app(f"ls {folder} 2>/dev/null", ok=False).decode().splitlines()
+    # Unlike "ls", "find" prints one name per line, as it is.
+    found = app(f"find {folder} -mindepth 1 -maxdepth 1 2>/dev/null", ok=False).decode().splitlines()
+    return [f.removeprefix(folder + "/") for f in found]
 
 
 def check(what: str, good: bool, detail: object = "") -> None:
