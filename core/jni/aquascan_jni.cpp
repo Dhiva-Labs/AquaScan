@@ -5,6 +5,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <new>
 #include <string>
 #include <vector>
 
@@ -14,6 +15,7 @@ namespace {
 
 constexpr const char* kImageClass = "com/dhivalabs/aquascan/core/ScanImage";
 constexpr const char* kErrorClass = "com/dhivalabs/aquascan/core/AquaScanException";
+constexpr jsize kMaxTextItems = 100000;  // lines of text on one page
 
 void throw_error(JNIEnv* env, const char* what, int code) {
     if (env->ExceptionCheck()) return;
@@ -50,8 +52,9 @@ private:
 };
 
 bool view_ok(jint w, jint h, jint ch, jint stride, jsize len) {
-    if (w <= 0 || h <= 0 || (ch != 1 && ch != 3 && ch != 4) || stride < w * ch) return false;
-    return static_cast<long long>(stride) * (h - 1) + static_cast<long long>(w) * ch <= len;
+    if (w <= 0 || h <= 0 || (ch != 1 && ch != 3 && ch != 4)) return false;
+    const long long row = static_cast<long long>(w) * ch;
+    return stride >= row && static_cast<long long>(stride) * (h - 1) + row <= len;
 }
 
 // Builds a ScanImage from an owned aq_image and frees it.
@@ -211,6 +214,17 @@ JNIEXPORT jlong JNICALL Java_com_dhivalabs_aquascan_core_NativeBridge_pdfOpen(JN
     return reinterpret_cast<jlong>(pdf);
 }
 
+// Writes to a descriptor the caller opened and will close (the core keeps its
+// own copy), so the unencrypted PDF never needs a name on disk.
+JNIEXPORT jlong JNICALL Java_com_dhivalabs_aquascan_core_NativeBridge_pdfOpenFd(JNIEnv* env, jclass, jint fd,
+                                                                               jstring title, jint quality) {
+    const char* t = title ? env->GetStringUTFChars(title, nullptr) : nullptr;
+    aq_pdf* pdf = aq_pdf_open_fd(fd, t, quality);
+    if (t) env->ReleaseStringUTFChars(title, t);
+    if (!pdf) throw_error(env, "pdfOpenFd", AQ_ERR_IO);
+    return reinterpret_cast<jlong>(pdf);
+}
+
 JNIEXPORT void JNICALL Java_com_dhivalabs_aquascan_core_NativeBridge_pdfAddPage(JNIEnv* env, jclass, jlong handle,
                                                                                jbyteArray pixels, jint w, jint h,
                                                                                jint ch, jint stride, jfloat pw,
@@ -221,9 +235,10 @@ JNIEXPORT void JNICALL Java_com_dhivalabs_aquascan_core_NativeBridge_pdfAddPage(
     // the pixels are pinned below.
     std::vector<std::string> strings;
     std::vector<float> coords;
+    std::vector<aq_text_item> items;
     const jsize n = texts ? env->GetArrayLength(texts) : 0;
-    if (n > 0) {
-        if (!boxes || env->GetArrayLength(boxes) < 4 * n) {
+    if (n > 0) try {
+        if (n > kMaxTextItems || !boxes || env->GetArrayLength(boxes) < 4 * n) {
             throw_error(env, "pdfAddPage", AQ_ERR_ARG);
             return;
         }
@@ -238,10 +253,13 @@ JNIEXPORT void JNICALL Java_com_dhivalabs_aquascan_core_NativeBridge_pdfAddPage(
             if (s) env->DeleteLocalRef(s);
             if (env->ExceptionCheck()) return;
         }
+        items.resize(static_cast<size_t>(n));
+        for (size_t i = 0; i < items.size(); ++i)
+            items[i] = {strings[i].c_str(), coords[4 * i], coords[4 * i + 1], coords[4 * i + 2], coords[4 * i + 3]};
+    } catch (const std::bad_alloc&) {
+        throw_error(env, "pdfAddPage", AQ_ERR_BUFFER);
+        return;
     }
-    std::vector<aq_text_item> items(static_cast<size_t>(n));
-    for (size_t i = 0; i < items.size(); ++i)
-        items[i] = {strings[i].c_str(), coords[4 * i], coords[4 * i + 1], coords[4 * i + 2], coords[4 * i + 3]};
 
     int rc;
     {

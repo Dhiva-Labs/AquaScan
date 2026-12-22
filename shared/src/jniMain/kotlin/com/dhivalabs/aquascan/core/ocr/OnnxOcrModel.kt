@@ -19,7 +19,6 @@ class OnnxOcrModel private constructor(private val session: OrtSession) : OcrMod
     private val inputName = session.inputNames.first()
 
     override fun run(input: Tensor): Tensor {
-        val env = OrtEnvironment.getEnvironment()
         val shape = LongArray(input.shape.size) { input.shape[it].toLong() }
         OnnxTensor.createTensor(env, FloatBuffer.wrap(input.data), shape).use { t ->
             session.run(mapOf(inputName to t)).use { result ->
@@ -36,6 +35,14 @@ class OnnxOcrModel private constructor(private val session: OrtSession) : OcrMod
     override fun close() = session.close()
 
     companion object {
+        /**
+         * The process-wide runtime with its usage reporting off. Official ONNX
+         * Runtime builds report to Microsoft by default; apps must also set
+         * ORT_DISABLE_TELEMETRY=1 before this is first used (see AquaScanApp),
+         * because the runtime can report its own start before this call.
+         */
+        val env: OrtEnvironment by lazy { OrtEnvironment.getEnvironment().apply { setTelemetry(false) } }
+
         private fun options(threads: Int): OrtSession.SessionOptions = OrtSession.SessionOptions().apply {
             setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
             setIntraOpNumThreads(threads)
@@ -44,10 +51,10 @@ class OnnxOcrModel private constructor(private val session: OrtSession) : OcrMod
         }
 
         fun load(model: ByteArray, threads: Int = defaultThreads()): OnnxOcrModel =
-            options(threads).use { OnnxOcrModel(OrtEnvironment.getEnvironment().createSession(model, it)) }
+            options(threads).use { OnnxOcrModel(env.createSession(model, it)) }
 
         fun load(path: String, threads: Int = defaultThreads()): OnnxOcrModel =
-            options(threads).use { OnnxOcrModel(OrtEnvironment.getEnvironment().createSession(path, it)) }
+            options(threads).use { OnnxOcrModel(env.createSession(path, it)) }
 
         private fun defaultThreads() = Runtime.getRuntime().availableProcessors().coerceIn(1, 4)
     }

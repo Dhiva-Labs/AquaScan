@@ -4,8 +4,15 @@
 #include <zlib.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdarg>
 #include <vector>
+
+#if defined(_WIN32)
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
 
 #include "aquascan/jpeg.h"
 
@@ -20,33 +27,15 @@ bool is_bilevel(const Image& img) {
     return true;
 }
 
-// PDF text string: escape the three special characters, keep it ASCII.
-std::string pdf_string(const std::string& s) {
-    std::string out = "(";
-    for (unsigned char ch : s) {
-        if (ch == '(' || ch == ')' || ch == '\\') {
-            out += '\\';
-            out += static_cast<char>(ch);
-        } else if (ch < 32 || ch > 126) {
-            char buf[8];
-            std::snprintf(buf, sizeof buf, "\\%03o", ch);
-            out += buf;
-        } else {
-            out += static_cast<char>(ch);
-        }
-    }
-    out += ")";
-    return out;
-}
-
-// UTF-8 to UTF-16 code units. Characters outside the Basic Multilingual
-// Plane (rare in scanned text) and malformed bytes become U+FFFD, because the
-// text font maps each 2-byte code straight to one Unicode character.
-std::vector<uint16_t> utf16_bmp(const std::string& s) {
+// UTF-8 to UTF-16 code units; malformed bytes become U+FFFD. With [bmp_only],
+// so do characters outside the Basic Multilingual Plane (rare in scanned
+// text), because the text font maps each 2-byte code to one character.
+std::vector<uint16_t> to_utf16(const std::string& s, bool bmp_only) {
     std::vector<uint16_t> out;
     size_t i = 0;
     const size_t n = s.size();
     auto cont = [&](size_t k) { return k < n && (static_cast<unsigned char>(s[k]) & 0xC0) == 0x80; };
+    auto low6 = [&](size_t k) { return static_cast<unsigned char>(s[k]) & 0x3Fu; };
     while (i < n) {
         const unsigned char c = static_cast<unsigned char>(s[i]);
         uint32_t cp = 0xFFFD;
@@ -54,21 +43,51 @@ std::vector<uint16_t> utf16_bmp(const std::string& s) {
         if (c < 0x80) {
             cp = c;
         } else if ((c & 0xE0) == 0xC0 && cont(i + 1)) {
-            cp = ((c & 0x1Fu) << 6) | (static_cast<unsigned char>(s[i + 1]) & 0x3Fu);
+            cp = ((c & 0x1Fu) << 6) | low6(i + 1);
             len = 2;
             if (cp < 0x80) cp = 0xFFFD;
         } else if ((c & 0xF0) == 0xE0 && cont(i + 1) && cont(i + 2)) {
-            cp = ((c & 0x0Fu) << 12) | ((static_cast<unsigned char>(s[i + 1]) & 0x3Fu) << 6) |
-                 (static_cast<unsigned char>(s[i + 2]) & 0x3Fu);
+            cp = ((c & 0x0Fu) << 12) | (low6(i + 1) << 6) | low6(i + 2);
             len = 3;
             if (cp < 0x800 || (cp >= 0xD800 && cp <= 0xDFFF)) cp = 0xFFFD;
         } else if ((c & 0xF8) == 0xF0 && cont(i + 1) && cont(i + 2) && cont(i + 3)) {
-            len = 4;  // outside the BMP
+            cp = ((c & 0x07u) << 18) | (low6(i + 1) << 12) | (low6(i + 2) << 6) | low6(i + 3);
+            len = 4;
+            if (cp < 0x10000 || cp > 0x10FFFF || bmp_only) cp = 0xFFFD;
         }
-        out.push_back(static_cast<uint16_t>(cp));
+        if (cp >= 0x10000) {
+            cp -= 0x10000;
+            out.push_back(static_cast<uint16_t>(0xD800 | (cp >> 10)));
+            out.push_back(static_cast<uint16_t>(0xDC00 | (cp & 0x3FF)));
+        } else {
+            out.push_back(static_cast<uint16_t>(cp));
+        }
         i += len;
     }
     return out;
+}
+
+void append_hex(std::string& out, uint16_t v) {
+    static const char* digits = "0123456789ABCDEF";
+    for (int shift = 12; shift >= 0; shift -= 4) out += digits[(v >> shift) & 0xF];
+}
+
+// PDF text string. Plain ASCII is written as a literal with the special
+// characters escaped; anything else as UTF-16BE with a byte order mark, in
+// hex, which is how PDF 1.7 holds other scripts.
+std::string pdf_string(const std::string& s) {
+    const bool ascii = std::all_of(s.begin(), s.end(), [](unsigned char ch) { return ch >= 32 && ch <= 126; });
+    if (!ascii) {
+        std::string out = "<FEFF";
+        for (uint16_t u : to_utf16(s, false)) append_hex(out, u);
+        return out + ">";
+    }
+    std::string out = "(";
+    for (char ch : s) {
+        if (ch == '(' || ch == ')' || ch == '\\') out += '\\';
+        out += ch;
+    }
+    return out + ")";
 }
 
 }  // namespace
@@ -110,9 +129,28 @@ void PdfWriter::begin_object(int id) {
 
 bool PdfWriter::open(const std::string& path, const PdfOptions& opt) {
     if (f_) return fail("already open");
-    f_ = std::fopen(path.c_str(), "wb");
+    return start(std::fopen(path.c_str(), "wb"), opt);
+}
+
+bool PdfWriter::open_fd(int fd, const PdfOptions& opt) {
+    if (f_) return fail("already open");
+#if defined(_WIN32)
+    const int own = fd < 0 ? -1 : _dup(fd);
+    std::FILE* f = own < 0 ? nullptr : _fdopen(own, "wb");
+    if (!f && own >= 0) _close(own);
+#else
+    const int own = fd < 0 ? -1 : dup(fd);
+    std::FILE* f = own < 0 ? nullptr : fdopen(own, "wb");
+    if (!f && own >= 0) ::close(own);
+#endif
+    return start(f, opt);
+}
+
+bool PdfWriter::start(std::FILE* f, const PdfOptions& opt) {
+    f_ = f;
     if (!f_) return fail("cannot open output file");
     opt_ = opt;
+    font_id_ = 0;
     pos_ = 0;
     next_id_ = 1;
     offsets_.assign(1, 0);  // object 0 is the free-list head
@@ -253,8 +291,9 @@ bool PdfWriter::add_page(const Image& img, const PageSize& size, const std::vect
 
     float pw = size.width_pt, ph = size.height_pt;
     float iw, ih;
-    if (pw <= 0 || ph <= 0) {
-        const float dpi = size.dpi > 0 ? size.dpi : 200;
+    // The comparisons are written so that NaN takes the first branch.
+    if (!(pw > 0 && ph > 0 && std::isfinite(pw) && std::isfinite(ph))) {
+        const float dpi = size.dpi > 0 && std::isfinite(size.dpi) ? size.dpi : 200;
         pw = iw = img.width * 72.0f / dpi;
         ph = ih = img.height * 72.0f / dpi;
     } else {
@@ -280,9 +319,10 @@ bool PdfWriter::add_page(const Image& img, const PageSize& size, const std::vect
     const float sx = iw / img.width, sy = ih / img.height;
     bool has_text = false;
     for (const TextItem& t : text) {
-        const std::vector<uint16_t> codes = utf16_bmp(t.utf8);
+        const std::vector<uint16_t> codes = to_utf16(t.utf8, true);
         const float w = (t.x1 - t.x0) * sx, h = (t.y1 - t.y0) * sy;
-        if (codes.empty() || w <= 0.5f || h <= 0.5f) continue;
+        // Also skips NaN and infinite boxes, which would print as "nan".
+        if (codes.empty() || !(w > 0.5f && h > 0.5f && std::isfinite(w) && std::isfinite(h))) continue;
         if (!has_text) {
             content += "BT 3 Tr\n";
             has_text = true;
@@ -292,10 +332,7 @@ bool PdfWriter::add_page(const Image& img, const PageSize& size, const std::vect
         const float tz = 100.0f * w / (static_cast<float>(codes.size()) * 0.5f * h);
         std::snprintf(buf, sizeof buf, "/F0 %.2f Tf %.2f Tz 1 0 0 1 %.2f %.2f Tm <", h, tz, x, y);
         content += buf;
-        for (uint16_t c : codes) {
-            std::snprintf(buf, sizeof buf, "%04X", c);
-            content += buf;
-        }
+        for (uint16_t c : codes) append_hex(content, c);
         content += "> Tj\n";
     }
     if (has_text) content += "ET\n";
@@ -353,8 +390,11 @@ bool PdfWriter::close() {
     if (info_id) printf_out(" /Info %d 0 R", info_id);
     printf_out(" >>\nstartxref\n%lld\n%%%%EOF\n", xref_pos);
 
-    const bool err = std::ferror(f_) != 0;
-    std::fclose(f_);
+    // The last bytes reach the disk only in fclose, so a full disk can show up
+    // there for the first time. Missing it would leave a cut-off PDF that
+    // looks saved.
+    bool err = std::ferror(f_) != 0;
+    if (std::fclose(f_) != 0) err = true;
     f_ = nullptr;
     if (err) return fail("write error");
     return true;

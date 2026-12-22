@@ -5,7 +5,10 @@
  *  - Images are 8-bit, interleaved, 1 (gray), 3 (RGB) or 4 (RGBA) channels,
  *    with an explicit row stride in bytes. RGBA input is read as RGB.
  *  - The library never keeps pointers to caller memory after a call returns.
- *  - Functions return AQ_OK (0) or a negative error code.
+ *  - Functions return AQ_OK (0) or a negative error code. No C++ exception
+ *    ever leaves the library: running out of memory is AQ_ERR_BUFFER.
+ *  - Images, given or produced, are at most 65535 pixels per side and
+ *    2^31 - 1 bytes. Quads must be finite numbers.
  */
 #ifndef AQUASCAN_H
 #define AQUASCAN_H
@@ -28,7 +31,7 @@ enum {
     AQ_ERR_ARG = -1,
     AQ_ERR_NOT_FOUND = -2,
     AQ_ERR_IO = -3,
-    AQ_ERR_BUFFER = -4,
+    AQ_ERR_BUFFER = -4, /* not enough memory */
 };
 
 enum {
@@ -85,6 +88,9 @@ typedef struct aq_pdf aq_pdf;
 /* jpeg_quality: 1..100 for gray/color pages, 0 = lossless. Black-and-white
  * pages are always stored losslessly at 1 bit per pixel. */
 AQ_API aq_pdf* aq_pdf_open(const char* path_utf8, const char* title_utf8, int jpeg_quality);
+/* Same, writing to an open file descriptor from its current position. The
+ * descriptor is duplicated; the caller still closes its own. */
+AQ_API aq_pdf* aq_pdf_open_fd(int fd, const char* title_utf8, int jpeg_quality);
 /* page_w_pt/page_h_pt <= 0 sizes the page from the image at `dpi`. */
 AQ_API int aq_pdf_add_page(aq_pdf* pdf, aq_image_view img, float page_w_pt, float page_h_pt, float dpi);
 /* One line of recognised text in image pixels (origin top-left). */

@@ -6,10 +6,29 @@ build*/
 .vscode/
 .gradle/
 local.properties
-*.jpg
 .kotlin/
-.gradle/
+.claude/
+
+# Photos: test scans can hold personal data, so none are committed by accident.
+*.[jJ][pP][gG]
+*.[jJ][pP][eE][gG]
+*.[hH][eE][iI][cCfF]
+*.dng
+
+# Secrets. scripts/check-secrets.sh fails the build if one gets in anyway.
+oauth-client.env
+client_secret*.json
+*.env
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*.key
+keystore.properties
+signing.properties
+# The shared key for test builds is public on purpose.
+!androidApp/debug.keystore
+
 # OCR models are fetched by scripts/fetch-ocr-models.py, not committed.
 androidApp/src/main/assets/ocr/
-# Google OAuth client for local cloud builds (scripts/set-oauth-client.sh).
-oauth-client.env

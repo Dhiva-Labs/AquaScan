@@ -3,6 +3,11 @@
 #include <string>
 #include <vector>
 
+#if !defined(_WIN32)
+#include <fcntl.h>
+#include <unistd.h>
+#endif
+
 #include "aquascan/imgproc.h"
 #include "aquascan/pdf.h"
 #include "check.h"
@@ -126,3 +131,43 @@ TEST(pdf_text_layer) {
     CHECK(font_refs == 1);
     std::remove(path);
 }
+
+TEST(pdf_title_in_other_scripts) {
+    const char* path = "test_title.pdf";
+    aq::PdfWriter w;
+    aq::PdfOptions opt;
+    opt.title = "\xE0\xAE\xA4 \xF0\x9F\x98\x80";  // த 😀
+    CHECK(w.open(path, opt) && w.add_page(test_page(1)) && w.close());
+    CHECK(read_file(path).find("/Title <FEFF0BA40020D83DDE00>") != std::string::npos);
+    std::remove(path);
+}
+
+#if !defined(_WIN32)
+TEST(pdf_to_descriptor) {
+    // The way the app writes: a file that has no name any more.
+    const int fd = open("test_fd.pdf", O_RDWR | O_CREAT | O_TRUNC, 0600);
+    CHECK(fd >= 0);
+    CHECK(unlink("test_fd.pdf") == 0);
+    aq::PdfWriter w;
+    CHECK(w.open_fd(fd) && w.add_page(test_page(3)) && w.close());
+    const off_t size = lseek(fd, 0, SEEK_END);  // still open: the writer closed only its copy
+    CHECK(size > 1000);
+    char tail[6] = {0};
+    CHECK(pread(fd, tail, 6, size - 6) == 6 && std::memcmp(tail, "%%EOF\n", 6) == 0);
+    close(fd);
+    aq::PdfWriter bad;
+    CHECK(!bad.open_fd(-1));
+}
+
+TEST(pdf_reports_a_full_disk) {
+    const int fd = open("/dev/full", O_WRONLY);
+    if (fd < 0) return;  // not on this system
+    // Small enough to sit in the buffer until close, where the error shows.
+    aq::PdfWriter w;
+    CHECK(w.open_fd(fd));
+    aq::Image dot(8, 8, 1);
+    CHECK(w.add_page(dot));
+    CHECK(!w.close());
+    close(fd);
+}
+#endif

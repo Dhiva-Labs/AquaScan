@@ -26,6 +26,8 @@ android {
                     "-DAQ_BUILD_TESTS=OFF",
                     "-DAQ_BUILD_TOOLS=OFF",
                     "-DANDROID_STL=c++_static",
+                    // Phones with 16 KB memory pages (required by Google Play).
+                    "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON",
                 )
             }
         }
