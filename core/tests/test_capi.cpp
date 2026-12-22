@@ -83,9 +83,11 @@ TEST(capi_survives_hostile_geometry) {
     CHECK(aq_warp(v, with_nan, 0, 0, &out) == AQ_ERR_ARG);
     CHECK(aq_warp(v, with_inf, 10, 10, &out) == AQ_ERR_ARG);
     CHECK(aq_warp(v, nullptr, 10, 10, &out) == AQ_ERR_ARG);
-    // Would need a terabyte: refused, not attempted.
+    // Would need a terabyte: an automatic size stays near the photo's own, a given one is refused.
     const float huge[8] = {-9e5f, -9e5f, 9e5f, -9e5f, 9e5f, 9e5f, -9e5f, 9e5f};
-    CHECK(aq_warp(v, huge, 0, 0, &out) == AQ_ERR_ARG);
+    CHECK(aq_warp(v, huge, 0, 0, &out) == AQ_OK);
+    CHECK(out.width * out.height <= 2 * 64 * 48 && out.width == out.height);
+    aq_image_free(&out);
     CHECK(aq_warp(v, huge, 60000, 60000, &out) == AQ_ERR_ARG);
     // All corners on one point or one line: an error or a picture, never a crash.
     const float point[8] = {5, 5, 5, 5, 5, 5, 5, 5};
@@ -103,6 +105,18 @@ TEST(capi_survives_hostile_geometry) {
     // Sizes whose byte count overflows an int are refused up front.
     const aq_image_view wide{px.data(), 0x20000001, 1, 4, 4};
     CHECK(aq_filter(wide, AQ_FILTER_ENHANCE, &out) == AQ_ERR_ARG);
+}
+
+// One corner of a long receipt dragged to its far end: both sides are long, the page is a sliver.
+TEST(capi_warp_of_a_sliver_stays_small) {
+    std::vector<uint8_t> px(30 * 6000, 128);
+    const aq_image_view v{px.data(), 30, 6000, 1, 30};
+    const float q[8] = {0, 0, 30, 5990, 30, 6000, 0, 6000};
+    aq_image out{};
+    CHECK(aq_warp(v, q, 0, 0, &out) == AQ_OK);
+    CHECK(static_cast<long long>(out.width) * out.height <= 2LL * 30 * 6000);
+    CHECK(out.height > out.width);
+    aq_image_free(&out);
 }
 
 TEST(capi_pdf_rejects_non_numbers) {
