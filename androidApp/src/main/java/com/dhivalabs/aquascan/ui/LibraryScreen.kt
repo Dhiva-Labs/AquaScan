@@ -219,7 +219,8 @@ fun LibraryScreen(vm: ScanViewModel) {
                 ExtendedFloatingActionButton(
                     onClick = { vm.startScan() },
                     shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
-                    icon = { Ic(R.drawable.ic_camera, null) },
+                    // The button hides its text from screen readers, so the icon has to speak.
+                    icon = { Ic(R.drawable.ic_camera, stringResource(R.string.action_scan)) },
                     text = { Text(stringResource(R.string.action_scan)) },
                     expanded = docs.size < 4 || scrollBehavior.state.collapsedFraction < 0.5f,
                     modifier = Modifier.pressScale(),
