@@ -3,6 +3,8 @@ package com.dhivalabs.aquascan.core.vault
 
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
+import java.io.InputStream
 import java.util.Base64
 import kotlin.random.Random
 import kotlin.test.AfterTest
@@ -151,6 +153,77 @@ class VaultTest {
         }
         val f = File(dir, "fixture.pdf").apply { writeBytes(Base64.getDecoder().decode(FIXTURE)) }
         assertEquals("hello", String(SourceInputStream(DocumentSource.open(f, source)).use { it.readBytes() }))
+    }
+
+    // Vault -------------------------------------------------------------------
+
+    private val noKeys = object : KeySource {
+        override fun current(): LibraryKey? = null
+        override fun find(id: ByteArray): LibraryKey? = null
+    }
+    private val scratch = File(dir, "scratch")
+    private val vault = Vault(keys, scratch)
+
+    @Test
+    fun aSealedCopyIsCompleteAndLeavesNothingElse() {
+        val data = Random(1).nextBytes(5 * CHUNK / 2)
+        val f = vault.seal { data.inputStream() }
+        assertTrue(DocumentSource.isSealed(f))
+        assertContentEquals(data, vault.input(f).use { it.readBytes() })
+        assertEquals(listOf(f), scratch.listFiles()!!.toList())
+        vault.clearScratch()
+        assertTrue(scratch.listFiles()!!.isEmpty())
+    }
+
+    @Test
+    fun aFailedWriteLeavesNothing() {
+        // The source breaks half way.
+        assertFailsWith<IOException> {
+            vault.seal {
+                object : InputStream() {
+                    var left = 100_000
+                    override fun read(): Int = if (left-- > 0) 7 else throw IOException("gone")
+                }
+            }
+        }
+        // The second pass, which checks the copy, sees something else.
+        var pass = 0
+        assertFailsWith<IOException> { vault.seal { ByteArray(70_000) { pass.toByte() }.also { pass++ }.inputStream() } }
+        assertFailsWith<IOException> { vault.seal { ByteArray(70_000 + CHUNK * (pass++ % 2)).inputStream() } }
+        assertTrue(scratch.listFiles()!!.isEmpty())
+    }
+
+    @Test
+    fun withoutAKeyAScanIsStillSaved() {
+        val plain = Vault(noKeys, scratch)
+        assertFalse(plain.encrypts)
+        val f = plain.seal { "%PDF".byteInputStream() }
+        assertEquals("%PDF", f.readText())
+        assertFalse(plain.sealExisting(f, this))
+        // A key works again: the document is sealed in place and keeps its date.
+        f.setLastModified(1_600_000_000_000)
+        assertTrue(vault.sealExisting(f, this))
+        assertTrue(DocumentSource.isSealed(f))
+        assertEquals(1_600_000_000_000, f.lastModified())
+        assertEquals("%PDF", vault.input(f).use { it.reader().readText() })
+        assertFalse(vault.sealExisting(f, this))
+        assertEquals(listOf(f), scratch.listFiles()!!.toList())
+        assertFalse(vault.sealExisting(File(dir, "missing.pdf"), this))
+    }
+
+    @Test
+    fun aDocumentReplacedWhileItIsSealedIsLeftAlone() {
+        val f = File(dir, "doc.pdf").apply { writeText("first") }
+        val slow = object : KeySource by keys {
+            var calls = 0
+            override fun current(): LibraryKey {
+                if (++calls == 2) f.writeText("second, longer")  // changed after the check, before the swap
+                return key
+            }
+        }
+        assertFalse(Vault(slow, scratch).sealExisting(f, this))
+        assertEquals("second, longer", f.readText())
+        assertTrue(scratch.listFiles()!!.isEmpty())
     }
 
     // Key ring ----------------------------------------------------------------

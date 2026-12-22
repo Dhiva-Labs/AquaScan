@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package com.dhivalabs.aquascan.cloud
 
+import com.dhivalabs.aquascan.core.vault.DocumentSource
+import com.dhivalabs.aquascan.core.vault.SourceInputStream
 import org.json.JSONObject
-import java.io.File
 import java.io.IOException
-import java.io.RandomAccessFile
-import java.nio.channels.Channels
 
 /** The few Drive v3 calls AquaScan needs. All blocking; call off the main thread. */
 internal class DriveApi(private val auth: DriveAuth) {
@@ -94,17 +93,14 @@ internal class DriveApi(private val auth: DriveAuth) {
         progress(call { Http.request("PUT", session, bearer(it) + ("Content-Range" to "bytes */$total")) })
 
     /** Sends one chunk starting at [from]. */
-    suspend fun sendChunk(session: String, file: File, from: Long, total: Long): Progress {
-        val len = minOf(CHUNK, total - from)
+    suspend fun sendChunk(session: String, doc: DocumentSource, from: Long): Progress {
+        val len = minOf(CHUNK, doc.size - from)
         val r = call { token ->
-            RandomAccessFile(file, "r").use { raf ->
-                raf.seek(from)
-                Http.request(
-                    "PUT", session,
-                    bearer(token) + ("Content-Range" to "bytes $from-${from + len - 1}/$total"),
-                    bodyStream = Channels.newInputStream(raf.channel) to len,
-                )
-            }
+            Http.request(
+                "PUT", session,
+                bearer(token) + ("Content-Range" to "bytes $from-${from + len - 1}/${doc.size}"),
+                bodyStream = SourceInputStream(doc, from, len) to len,
+            )
         }
         return progress(r)
     }

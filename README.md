@@ -3,7 +3,7 @@
 **AquaScan: PDF Scanner & OCR.** A free, private document scanner. It turns photos of pages into clean PDFs, and every step runs on your device.
 
 - **Free forever.** No ads, no account, no page limits, no watermark.
-- **Private.** No telemetry. The offline build has no internet access at all; the cloud build can optionally upload your PDFs to your own Google Drive ([details](docs/GOOGLE_DRIVE.md)).
+- **Private.** No telemetry. Your library is encrypted with a key that never leaves the phone. The offline build has no internet access at all; the cloud build can optionally upload your PDFs to your own Google Drive ([details](docs/GOOGLE_DRIVE.md)).
 - **Light.** Built to run well on low-memory phones and old laptops.
 - **Open source** under GPL-3.0-or-later.
 
@@ -67,4 +67,4 @@ Filters: `original`, `gray`, `bw`, `enhance`, `lighten`. Page sizes: `a4`, `lett
 
 ## Roadmap
 
-See the project plan: Android app (scan, OCR, sign, rearrange, encrypted library), then power tools (batch edit, forms, redaction, PDF/A), then desktop with flatbed scanners. Optional upload to your own Google Drive is in the cloud build ([docs/GOOGLE_DRIVE.md](docs/GOOGLE_DRIVE.md)); more clouds can follow the CloudDrop providers.
+See the project plan: Android app (scan, OCR, sign, rearrange), then power tools (batch edit, forms, redaction, PDF/A), then desktop with flatbed scanners. Optional upload to your own Google Drive is in the cloud build ([docs/GOOGLE_DRIVE.md](docs/GOOGLE_DRIVE.md)); more clouds can follow the CloudDrop providers.

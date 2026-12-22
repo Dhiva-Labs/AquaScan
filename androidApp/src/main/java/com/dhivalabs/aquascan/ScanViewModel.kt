@@ -6,8 +6,8 @@ import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.pdf.PdfRenderer
-import android.os.ParcelFileDescriptor
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.util.LruCache
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -24,7 +24,7 @@ import com.dhivalabs.aquascan.core.Quad
 import com.dhivalabs.aquascan.core.ScanDocument
 import com.dhivalabs.aquascan.core.ScanImage
 import com.dhivalabs.aquascan.core.ScanFilter
-import com.dhivalabs.aquascan.core.exportPdf
+import com.dhivalabs.aquascan.core.exportPages
 import com.dhivalabs.aquascan.core.render
 import com.dhivalabs.aquascan.core.ocr.OcrLanguage
 import com.dhivalabs.aquascan.cloud.CloudSync
@@ -41,6 +41,8 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.IOException
+import java.io.InputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -60,7 +62,7 @@ enum class Quality(val jpeg: Int) { SMALL(60), BALANCED(78), HIGH(90) }
 
 class ScanViewModel(app: Application) : AndroidViewModel(app) {
     val engine = NativeScanEngine()
-    val storage = Storage(app.filesDir)
+    val storage = AquaScanApp.storage
     val settings = AppSettings(app.getSharedPreferences("ui", android.content.Context.MODE_PRIVATE))
 
     /** Upload to the user's own cloud; null in the offline build. */
@@ -131,6 +133,8 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
     var recognizedText by mutableStateOf("")
 
     init {
+        // Nothing is being scanned yet, so these are photos of a scan that was cut short.
+        storage.cleanOriginals(emptySet())
         refreshLibrary()
     }
 
@@ -188,7 +192,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun deleteDocument(f: File) {
-        f.delete()
+        storage.deleteDocument(f)
         if (lastExport == f) lastExport = null
         cloud?.forget(f)
         refreshLibrary()
@@ -196,12 +200,10 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Renames a saved PDF (a taken name gets a number added); false if the file could not be renamed. */
     fun renameDocument(f: File, title: String): Boolean {
-        if (Storage.safeName(title) == f.nameWithoutExtension) return true
-        val target = storage.newDocument(title)
-        val ok = f.renameTo(target)
-        if (ok && lastExport == f) lastExport = target
+        val renamed = storage.renameDocument(f, title)
+        if (renamed != null && lastExport == f) lastExport = renamed
         refreshLibrary()
-        return ok
+        return renamed != null
     }
 
     // First-page previews of saved PDFs, rendered with the platform's PdfRenderer.
@@ -216,7 +218,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
     suspend fun pdfThumbnail(f: File, widthPx: Int = 360): Bitmap? = withContext(Dispatchers.IO) {
         pdfThumbs.get(pdfThumbKey(f))?.let { return@withContext it }
         runCatching {
-            ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
+            storage.openPlain(f).use { fd ->
                 PdfRenderer(fd).use { r ->
                     if (r.pageCount == 0) return@runCatching null
                     r.openPage(0).use { page ->
@@ -237,17 +239,31 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
     suspend fun pdfPageCount(f: File): Int = withContext(Dispatchers.IO) {
         synchronized(pageCounts) { pageCounts[pdfThumbKey(f)] }?.let { return@withContext it }
         val n = runCatching {
-            ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY).use { fd -> PdfRenderer(fd).use { it.pageCount } }
+            storage.openPlain(f).use { fd -> PdfRenderer(fd).use { it.pageCount } }
         }.getOrDefault(0)
         synchronized(pageCounts) { pageCounts[pdfThumbKey(f)] = n }
         n
     }
 
-    fun copyToUri(f: File, uri: Uri) {
-        viewModelScope.launch(Dispatchers.IO) {
-            getApplication<Application>().contentResolver.openOutputStream(uri)?.use { out ->
-                f.inputStream().use { it.copyTo(out) }
-            }
+    /** Copies a document to a place the user picked; [onDone] gets false when that failed. */
+    fun copyToUri(f: File, uri: Uri, onDone: (Boolean) -> Unit) {
+        viewModelScope.launch {
+            onDone(withContext(Dispatchers.IO) { runCatching { storage.vault.input(f).use { writeToUri(uri, it) } }.isSuccess })
+        }
+    }
+
+    /** Replaces what is at [uri]. When it fails half way, no broken file is left there. */
+    private fun writeToUri(uri: Uri, content: InputStream) {
+        val resolver = getApplication<Application>().contentResolver
+        // "wt" empties a file that is replaced; plain "w" may keep the end of
+        // a longer old one. A few providers only know "w".
+        val out = runCatching { resolver.openOutputStream(uri, "wt") }.getOrElse { resolver.openOutputStream(uri, "w") }
+            ?: throw IOException("cannot open the file")
+        try {
+            out.use { content.copyTo(it) }
+        } catch (t: Throwable) {
+            runCatching { DocumentsContract.deleteDocument(resolver, uri) }
+            throw t
         }
     }
 
@@ -271,6 +287,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
                 val edit = withContext(Dispatchers.Default) { runCatching { autoEdit(file) }.getOrNull() }
                     ?: PageEdit(filter = settings.defaultFilter)
                 mutate { add(Page(UUID.randomUUID().toString(), file.name, edit)) }
+                storage.settled(file)
             }
         }
     }
@@ -311,7 +328,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
                 val f = withContext(Dispatchers.IO) {
                     val dest = storage.newOriginal()
                     getApplication<Application>().contentResolver.openInputStream(uri)?.use { input ->
-                        dest.outputStream().use { input.copyTo(it) }
+                        storage.vault.output(dest).use { input.copyTo(it) }
                     } ?: return@withContext null
                     dest
                 }
@@ -350,7 +367,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun discardScan() {
-        storage.deleteOriginals(document.pages.map { it.sourceKey })
+        storage.cleanOriginals(emptySet())
         document = newDocument()
         selection.clear()
         clearCaches()
@@ -469,11 +486,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
     fun saveTextToUri(text: String, uri: Uri, onDone: (Boolean) -> Unit) {
         viewModelScope.launch {
             val ok = withContext(Dispatchers.IO) {
-                runCatching {
-                    getApplication<Application>().contentResolver.openOutputStream(uri)?.use {
-                        it.write(text.toByteArray(Charsets.UTF_8))
-                    } ?: error("cannot open file")
-                }.isSuccess
+                runCatching { writeToUri(uri, text.byteInputStream()) }.isSuccess
             }
             onDone(ok)
         }
@@ -487,30 +500,32 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
         doc.rename(title)
         viewModelScope.launch {
             val app = getApplication<Application>()
-            val out = storage.newDocument(title)
             val result = withContext(Dispatchers.Default) {
                 runCatching {
                     val session = if (searchable && ocrLanguages.isNotEmpty()) ocr.open(ocrLanguage) else null
                     session.use {
-                        engine.exportPdf(
-                            doc, out.path,
-                            loadOriginal = { key ->
-                                // Full quality, capped for memory.
-                                Images.decode(storage.original(key), maxPixels, engine)?.image ?: error("cannot read photo")
-                            },
-                            pageSize = size,
-                            jpegQuality = quality.jpeg,
-                            pageText = session?.let { s -> { image: ScanImage -> s.read(image).toTextBoxes() } },
-                            onProgress = { done, total ->
-                                busyMessage = app.getString(R.string.exporting, done, total)
-                            },
-                        )
+                        storage.saveDocument(title) { fd ->
+                            engine.exportPages(
+                                doc.pages,
+                                // No title inside the PDF: it would keep the old name after a rename.
+                                engine.openPdf(fd, jpegQuality = quality.jpeg),
+                                loadOriginal = { key ->
+                                    // Full quality, capped for memory.
+                                    Images.decode(storage.original(key), maxPixels, engine)?.image ?: error("cannot read photo")
+                                },
+                                pageSize = size,
+                                pageText = session?.let { s -> { image: ScanImage -> s.read(image).toTextBoxes() } },
+                                onProgress = { done, total ->
+                                    busyMessage = app.getString(R.string.exporting, done, total)
+                                },
+                            )
+                        }
                     }
                 }
             }
             busyMessage = null
-            result.onSuccess {
-                storage.deleteOriginals(doc.pages.map { it.sourceKey })
+            result.onSuccess { out ->
+                storage.cleanOriginals(emptySet())
                 document = newDocument()
                 selection.clear()
                 clearCaches()
@@ -522,7 +537,6 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
                 resetTo(Screen.Library)
                 onDone(out)
             }.onFailure {
-                out.delete()
                 onDone(null)
             }
         }

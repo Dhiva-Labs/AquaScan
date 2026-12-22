@@ -4,19 +4,28 @@ package com.dhivalabs.aquascan.data
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.exifinterface.media.ExifInterface
+import com.dhivalabs.aquascan.AquaScanApp
 import com.dhivalabs.aquascan.core.ScanEngine
 import com.dhivalabs.aquascan.core.ScanImage
 import java.io.File
+import java.io.IOException
 import java.nio.ByteBuffer
 
 /** A decoded photo plus how much smaller it is than the full-size original. */
 class Decoded(val image: ScanImage, val scale: Float, val fullWidth: Int, val fullHeight: Int)
 
 object Images {
+    /** BitmapFactory.decodeFile for the app's encrypted photos. */
+    private fun read(file: File, options: BitmapFactory.Options): Bitmap? = try {
+        AquaScanApp.storage.vault.input(file).use { BitmapFactory.decodeStream(it, null, options) }
+    } catch (_: IOException) {
+        null
+    }
+
     /** Upright size of the original (after EXIF rotation) without decoding it. */
     fun orientedSize(file: File): Pair<Int, Int> {
         val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(file.path, o)
+        read(file, o)
         val turns = exifQuarterTurns(file)
         return if (turns % 2 == 1) o.outHeight to o.outWidth else o.outWidth to o.outHeight
     }
@@ -28,7 +37,7 @@ object Images {
      */
     fun decode(file: File, maxPixels: Long, engine: ScanEngine): Decoded? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(file.path, bounds)
+        read(file, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
         var sample = 1
         while (bounds.outWidth.toLong() / sample * (bounds.outHeight / sample) > maxPixels) sample *= 2
@@ -36,7 +45,7 @@ object Images {
             inSampleSize = sample
             inPreferredConfig = Bitmap.Config.ARGB_8888
         }
-        val bmp = BitmapFactory.decodeFile(file.path, opts) ?: return null
+        val bmp = read(file, opts) ?: return null
         var img = bmp.toScanImage()
         val scale = bmp.width.toFloat() / bounds.outWidth
         bmp.recycle()
@@ -47,7 +56,8 @@ object Images {
     }
 
     private fun exifQuarterTurns(file: File): Int = try {
-        when (ExifInterface(file).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+        val exif = AquaScanApp.storage.vault.input(file).use { ExifInterface(it) }
+        when (exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
             ExifInterface.ORIENTATION_ROTATE_90 -> 1
             ExifInterface.ORIENTATION_ROTATE_180 -> 2
             ExifInterface.ORIENTATION_ROTATE_270 -> 3

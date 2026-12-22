@@ -8,7 +8,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.res.stringResource
+import com.dhivalabs.aquascan.AquaScanApp
 import com.dhivalabs.aquascan.R
+import com.dhivalabs.aquascan.core.vault.DocumentSource
+import com.dhivalabs.aquascan.core.vault.SourceInputStream
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -20,6 +23,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.io.File
+import java.io.InputStream
 import java.security.MessageDigest
 
 /** One document's record in the upload state file. */
@@ -200,41 +204,7 @@ class DriveSync internal constructor(private val app: Application) : CloudSync {
         }
         set(name) { it.copy(state = UploadState.Uploading, error = null) }
         try {
-            val size = file.length()
-            val md5 = md5Of(file)
-            var e = entries.value[name] ?: return
-            // Already in Drive with this content? Then there is nothing to do.
-            if (e.driveId != null && e.md5.equals(md5, true) && api.stillThere(e.driveId!!, md5)) {
-                set(name) { it.copy(state = UploadState.Uploaded) }
-                return
-            }
-            if (e.size != size || !e.md5.equals(md5, true)) {
-                e = set(name) { it.copy(size = size, md5 = md5, session = null, driveId = null) }
-            }
-            var sent: Long = 0
-            var session: String? = null
-            val saved = e.session
-            if (saved != null) {
-                when (val p = api.query(saved, size)) {
-                    is DriveApi.Progress.Partial -> {
-                        session = saved
-                        sent = p.received
-                    }
-                    is DriveApi.Progress.Done -> return finished(name, md5, p.file)
-                    DriveApi.Progress.Expired -> session = null
-                }
-            }
-            val url: String = session ?: openSession(name, size).also { opened -> set(name) { it.copy(session = opened) } }
-            while (true) {
-                when (val p = api.sendChunk(url, file, sent, size)) {
-                    is DriveApi.Progress.Partial -> sent = p.received
-                    is DriveApi.Progress.Done -> return finished(name, md5, p.file)
-                    DriveApi.Progress.Expired -> {
-                        set(name) { it.copy(session = null) }
-                        throw TransientException("The upload session expired")
-                    }
-                }
-            }
+            AquaScanApp.storage.vault.open(file).use { send(name, it) }
         } catch (e: SignInNeededException) {
             // Paused until the user connects again (no retry loop on a dead sign-in).
             auth.signOutLocally()
@@ -246,6 +216,44 @@ class DriveSync internal constructor(private val app: Application) : CloudSync {
             set(name) {
                 val n = it.attempts + 1
                 it.copy(state = UploadState.Failed, error = e.message, attempts = n, retryAt = retryTime(n))
+            }
+        }
+    }
+
+    private suspend fun send(name: String, doc: DocumentSource) {
+        val size = doc.size
+        val md5 = md5Of(SourceInputStream(doc))
+        var e = entries.value[name] ?: return
+        // Already in Drive with this content? Then there is nothing to do.
+        if (e.driveId != null && e.md5.equals(md5, true) && api.stillThere(e.driveId!!, md5)) {
+            set(name) { it.copy(state = UploadState.Uploaded) }
+            return
+        }
+        if (e.size != size || !e.md5.equals(md5, true)) {
+            e = set(name) { it.copy(size = size, md5 = md5, session = null, driveId = null) }
+        }
+        var sent: Long = 0
+        var session: String? = null
+        val saved = e.session
+        if (saved != null) {
+            when (val p = api.query(saved, size)) {
+                is DriveApi.Progress.Partial -> {
+                    session = saved
+                    sent = p.received
+                }
+                is DriveApi.Progress.Done -> return finished(name, md5, p.file)
+                DriveApi.Progress.Expired -> session = null
+            }
+        }
+        val url: String = session ?: openSession(name, size).also { opened -> set(name) { it.copy(session = opened) } }
+        while (true) {
+            when (val p = api.sendChunk(url, doc, sent)) {
+                is DriveApi.Progress.Partial -> sent = p.received
+                is DriveApi.Progress.Done -> return finished(name, md5, p.file)
+                DriveApi.Progress.Expired -> {
+                    set(name) { it.copy(session = null) }
+                    throw TransientException("The upload session expired")
+                }
             }
         }
     }
@@ -339,15 +347,13 @@ internal fun retryTime(attempt: Int): Long = if (attempt >= 10) 0 else System.cu
 /** 5 s, 10 s, 20 s … up to 15 minutes. */
 internal fun backoffMs(attempt: Int): Long = minOf(5_000L shl (attempt - 1).coerceIn(0, 20), 15 * 60_000L)
 
-internal fun md5Of(file: File): String {
+internal fun md5Of(input: InputStream): String {
     val d = MessageDigest.getInstance("MD5")
-    file.inputStream().use { input ->
-        val buf = ByteArray(64 * 1024)
-        while (true) {
-            val n = input.read(buf)
-            if (n < 0) break
-            d.update(buf, 0, n)
-        }
+    val buf = ByteArray(64 * 1024)
+    while (true) {
+        val n = input.read(buf)
+        if (n < 0) break
+        d.update(buf, 0, n)
     }
     return d.digest().joinToString("") { "%02x".format(it) }
 }

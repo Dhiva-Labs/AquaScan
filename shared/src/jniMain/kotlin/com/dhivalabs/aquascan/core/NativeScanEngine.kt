@@ -27,6 +27,8 @@ internal object NativeBridge {
 
     @JvmStatic external fun pdfOpen(path: String, title: String?, quality: Int): Long
 
+    @JvmStatic external fun pdfOpenFd(fd: Int, title: String?, quality: Int): Long
+
     @JvmStatic external fun pdfAddPage(
         handle: Long, px: ByteArray, w: Int, h: Int, ch: Int, stride: Int, pw: Float, ph: Float, dpi: Float,
         texts: Array<String>?, boxes: FloatArray?,
@@ -68,6 +70,13 @@ class NativeScanEngine : ScanEngine {
 
     override fun openPdf(path: String, title: String?, jpegQuality: Int): PdfSink =
         NativePdf(NativeBridge.pdfOpen(path, title, jpegQuality))
+
+    /**
+     * Like [openPdf], into an open file descriptor. The core works on its own
+     * copy of [fd]; the caller still closes it.
+     */
+    fun openPdf(fd: Int, title: String? = null, jpegQuality: Int = 80): PdfSink =
+        NativePdf(NativeBridge.pdfOpenFd(fd, title, jpegQuality))
 
     private class NativePdf(private var handle: Long) : PdfSink {
         override fun addPage(image: ScanImage, size: PageSize, text: List<TextBox>) {

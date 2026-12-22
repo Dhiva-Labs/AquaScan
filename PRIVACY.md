@@ -1,6 +1,6 @@
 # AquaScan privacy policy
 
-*Last updated 16 December 2026*
+*Last updated 22 December 2026*
 
 AquaScan is a free, open-source document scanner by Dhiva Labs. It turns photos of pages into
 PDFs on your device. This policy explains what it does with your data, including Google user
@@ -13,6 +13,19 @@ Scanning, page detection, image cleanup, text recognition (OCR) and PDF creation
 your device. AquaScan has no account, no ads, no analytics and no telemetry. Your photos and
 documents stay in AquaScan's private app storage until you share them, save them elsewhere or
 upload them.
+
+Saved PDFs and the photos of a scan in progress are encrypted with AES-256-GCM. The key is
+protected by your phone's secure storage (the Android Keystore) and never leaves the phone, so
+a copy of AquaScan's files cannot be read anywhere else. Document names, dates and sizes are
+not encrypted. If a phone's secure storage does not work, AquaScan saves the scan unencrypted
+rather than losing it, and encrypts it as soon as the storage works again. A PDF you share, open
+in another app, save elsewhere or upload is an ordinary, readable PDF there.
+
+Because the key stays on the phone, uninstalling AquaScan, clearing its data or resetting the
+phone deletes your documents for good, and AquaScan keeps itself out of phone backups. Save or
+share a copy of anything you want to keep.
+
+When you save or discard a scan, its photos are deleted, including those of pages you removed.
 
 The **offline** build (F-Droid, and the default build) has no internet permission at all, so
 nothing can leave your device.

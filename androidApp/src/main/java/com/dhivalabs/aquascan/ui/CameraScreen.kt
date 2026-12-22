@@ -78,6 +78,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.dhivalabs.aquascan.R
 import com.dhivalabs.aquascan.ScanViewModel
+import java.io.IOException
 import java.util.concurrent.Executors
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
@@ -186,6 +187,17 @@ private fun CameraContent(vm: ScanViewModel) {
 
     fun takePhoto() {
         if (busy) return
+        val file = vm.storage.newOriginal()
+        val sealed = try {
+            vm.storage.vault.output(file)
+        } catch (_: IOException) {
+            // No space left.
+            vm.storage.dropOriginal(file)
+            progress = 0f
+            armed = false
+            Toast.makeText(ctx, R.string.capture_failed, Toast.LENGTH_SHORT).show()
+            return
+        }
         busy = true
         armed = false
         lastCaptured = outline
@@ -207,18 +219,24 @@ private fun CameraContent(vm: ScanViewModel) {
             stackBump.animateTo(1f, Motion.stackBump())
         }
         if (vm.settings.haptics) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-        val file = vm.storage.newOriginal()
         capture.takePicture(
-            ImageCapture.OutputFileOptions.Builder(file).build(),
+            ImageCapture.OutputFileOptions.Builder(sealed).build(),
             ContextCompat.getMainExecutor(ctx),
             object : ImageCapture.OnImageSavedCallback {
                 override fun onImageSaved(output: ImageCapture.OutputFileResults) {
+                    // The photo is complete on disk only after this.
+                    try {
+                        sealed.close()
+                    } catch (e: IOException) {
+                        return onError(ImageCaptureException(ImageCapture.ERROR_FILE_IO, "cannot store the photo", e))
+                    }
                     vm.addOriginal(file)
                     busy = false
                 }
 
                 override fun onError(e: ImageCaptureException) {
-                    file.delete()
+                    runCatching { sealed.close() }
+                    vm.storage.dropOriginal(file)
                     busy = false
                     armed = true
                     Toast.makeText(ctx, R.string.capture_failed, Toast.LENGTH_SHORT).show()
