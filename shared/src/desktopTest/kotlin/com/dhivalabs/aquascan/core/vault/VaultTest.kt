@@ -212,6 +212,28 @@ class VaultTest {
     }
 
     @Test
+    fun aFinishedFileIsMovedToItsPlace() {
+        val from = File(dir, "new").apply { writeText("new") }
+        val to = File(dir, "folder").apply { mkdirs() }.let { File(it, "doc") }
+        assertTrue(moveSafely(from, to))
+        assertEquals("new", to.readText())
+        assertFalse(from.exists())
+        assertFalse(moveSafely(from, to))
+        assertEquals("new", to.readText())
+    }
+
+    @Test
+    fun aLaterWriterStartsWithTheFirstByte() {
+        val f = File(dir, "photo.jpg")
+        vault.outputLater(f).close()
+        assertFalse(f.exists())
+        val data = Random(2).nextBytes(100_000)
+        vault.outputLater(f).use { it.write(data) }
+        assertTrue(DocumentSource.isSealed(f))
+        assertContentEquals(data, vault.input(f).use { it.readBytes() })
+    }
+
+    @Test
     fun aDocumentReplacedWhileItIsSealedIsLeftAlone() {
         val f = File(dir, "doc.pdf").apply { writeText("first") }
         val slow = object : KeySource by keys {
@@ -230,8 +252,16 @@ class VaultTest {
 
     private class FakeWrapper(var broken: Boolean = false, var pad: Byte = 0x5A) : KeyWrapper {
         var calls = 0
-        override fun wrap(secret: ByteArray) = also { calls++; if (broken) error("broken") }.xor(secret) + pad
-        override fun unwrap(wrapped: ByteArray): ByteArray {
+
+        /** The ids that have a key in the secure storage. */
+        val ids = HashSet<String>()
+        override fun wrap(id: String, secret: ByteArray): ByteArray {
+            calls++
+            if (broken) error("broken")
+            check(ids.add(id)) { "this would replace the key of $id" }
+            return xor(secret) + pad
+        }
+        override fun unwrap(id: String, wrapped: ByteArray): ByteArray {
             calls++
             if (broken || wrapped.last() != pad) error("cannot unwrap")
             return xor(wrapped.copyOf(wrapped.size - 1))
@@ -247,6 +277,7 @@ class VaultTest {
         assertContentEquals(first.secret, assertNotNull(again.find(first.id)).secret)
         assertContentEquals(first.id, assertNotNull(again.current()).id)
         assertEquals(1, dir.listFiles()!!.size)
+        assertEquals(w.ids.toList(), dir.listFiles()!!.map { it.nameWithoutExtension })
         assertFalse(dir.listFiles()!!.single().readBytes().toList().windowed(32).any { it == first.secret.toList() })
     }
 
@@ -276,10 +307,29 @@ class VaultTest {
         val key = assertNotNull(KeyRing(dir, good).current())
         var failures = 2
         val flaky = object : KeyWrapper {
-            override fun wrap(secret: ByteArray) = good.wrap(secret)
-            override fun unwrap(wrapped: ByteArray) = if (failures-- > 0) error("busy") else good.unwrap(wrapped)
+            override fun wrap(id: String, secret: ByteArray) = good.wrap(id, secret)
+            override fun unwrap(id: String, wrapped: ByteArray) = if (failures-- > 0) error("busy") else good.unwrap(id, wrapped)
         }
         assertContentEquals(key.id, assertNotNull(KeyRing(dir, flaky).current()).id)
+    }
+
+    @Test
+    fun aFailingStorageIsLeftAloneForAWhile() {
+        val old = assertNotNull(KeyRing(dir, FakeWrapper(pad = 1)).current())
+        val w = FakeWrapper(broken = true)
+        var now = 0L
+        val ring = KeyRing(dir, w) { now }
+        assertNull(ring.current())
+        val calls = w.calls
+        repeat(50) {
+            assertNull(ring.current())
+            assertNull(ring.find(old.id))
+        }
+        assertEquals(calls, w.calls)
+        // Later it is asked again, and works.
+        now += 11_000_000_000
+        w.broken = false
+        assertNotNull(ring.current())
     }
 
     private companion object {

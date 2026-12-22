@@ -8,10 +8,13 @@ import android.system.OsConstants
 import com.dhivalabs.aquascan.core.vault.DocumentSource
 import com.dhivalabs.aquascan.core.vault.KeyRing
 import com.dhivalabs.aquascan.core.vault.Vault
+import com.dhivalabs.aquascan.core.vault.moveSafely
 import java.io.File
 import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.concurrent.thread
 
 /**
  * App-private folders, encrypted by [vault]. Originals are the photos of the
@@ -24,7 +27,7 @@ class Storage(context: Context) {
     val documents = File(root, "documents").apply { mkdirs() }
 
     /** Reads and writes originals, documents and anything else worth protecting. */
-    val vault = Vault(KeyRing(File(root, "vault"), KeystoreBox("aquascan-library")), File(root, "scratch"))
+    val vault = Vault(KeyRing(File(root, "vault"), KeystoreBox("aquascan-library-")), File(root, "scratch"))
 
     /** Photos being taken, imported or processed: not in a scan yet, but not garbage either. */
     private val arriving: MutableSet<String> = ConcurrentHashMap.newKeySet()
@@ -38,17 +41,29 @@ class Storage(context: Context) {
         context.cacheDir.listFiles { f -> f.name.startsWith("CameraX") }?.forEach { it.delete() }
     }
 
-    /** Gets the key ready and encrypts documents saved by versions without encryption. Slow. */
+    /** Whether a document may be waiting on the phone without encryption. */
+    @Volatile private var plainLeft = true
+
+    /**
+     * Gets the key ready and encrypts documents that are not: those from
+     * versions without encryption, and those saved while the secure storage
+     * did not work. Slow.
+     */
+    @Synchronized
     fun protectDocuments() {
-        if (!vault.encrypts) return
-        for (f in listDocuments()) runCatching { vault.sealExisting(f, names) }
+        if (!plainLeft || !vault.encrypts) return
+        plainLeft = false
+        for (f in listDocuments()) runCatching { vault.sealExisting(f, names) }.onFailure { plainLeft = true }
     }
+
+    /** False for a document that was saved while the phone's secure storage did not work. */
+    fun isEncrypted(f: File): Boolean = runCatching { DocumentSource.isSealed(f) }.getOrDefault(true)
 
     // Photos of the scan in progress --------------------------------------------
 
     /**
      * A file for a new photo; write it with [vault]. It is safe from
-     * [cleanOriginals] until [settled] or [dropOriginal] is called.
+     * [cleanLeftovers] until [settled] or [dropOriginal] is called.
      */
     fun newOriginal(): File = File(originals, "${UUID.randomUUID()}.jpg").also { arriving += it.name }
 
@@ -65,21 +80,28 @@ class Storage(context: Context) {
         arriving -= file.name
     }
 
+    private val leftovers = AtomicBoolean(true)
+
     /**
-     * Deletes every photo that is not in [keep], those of removed pages
-     * included. Call it when a scan is saved, discarded or restored.
+     * Deletes the photos an earlier run of the app left behind, except those
+     * in [keep]. Only the first call does anything: later on, every photo
+     * belongs to a scan that is open in some window or still being saved.
      */
-    fun cleanOriginals(keep: Set<String>) {
-        originals.listFiles()?.forEach { if (it.name !in keep && it.name !in arriving) it.delete() }
+    fun cleanLeftovers(keep: Set<String> = emptySet()) {
+        if (leftovers.getAndSet(false)) originals.listFiles()?.forEach { if (it.name !in keep && it.name !in arriving) it.delete() }
     }
+
+    /** Deletes the photos of a scan that was saved or discarded. */
+    fun dropOriginals(names: Collection<String>) = names.forEach { File(originals, it).delete() }
 
     // Documents -------------------------------------------------------------------
 
     fun listDocuments(): List<File> =
         documents.listFiles { f -> f.isFile && f.name.endsWith(".pdf") }.orEmpty().sortedByDescending { it.lastModified() }
 
-    /** The document with this file name, or null. */
-    fun document(name: String?): File? = listDocuments().firstOrNull { it.name == name }
+    /** The document with this file name that was saved at this time, or null. */
+    fun document(name: String?, saved: String?): File? =
+        listDocuments().firstOrNull { it.name == name && it.lastModified().toString() == saved }
 
     /**
      * Saves a new PDF: [write] puts it into the file descriptor it is given.
@@ -94,11 +116,12 @@ class Storage(context: Context) {
             vault.seal { plain.read() }
         }
         try {
-            synchronized(names) {
-                val target = freeName(title)
-                if (!sealed.renameTo(target)) throw IOException("cannot store the document")
-                return target
+            val saved = synchronized(names) {
+                freeName(title).also { if (!moveSafely(sealed, it)) throw IOException("cannot store the document") }
             }
+            if (!isEncrypted(saved)) plainLeft = true
+            if (plainLeft) thread(name = "protect documents", priority = Thread.MIN_PRIORITY) { protectDocuments() }
+            return saved
         } finally {
             sealed.delete()  // gone already when it was moved
         }
@@ -120,7 +143,10 @@ class Storage(context: Context) {
      * reader closes it. Slow for large documents, so open once and reuse.
      */
     fun openPlain(f: File): ParcelFileDescriptor {
-        if (!DocumentSource.isSealed(f)) return ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY)
+        // Looks at the file it hands out: another one may be taking its place right now.
+        val file = ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY)
+        if (!DocumentSource.isSealed { b -> Os.pread(file.fileDescriptor, b, 0, b.size, 0) }) return file
+        file.close()
         return nameless().use { plain ->
             ParcelFileDescriptor.AutoCloseOutputStream(plain.writer.dup()).use { out ->
                 vault.input(f).use { it.copyTo(out, 64 * 1024) }

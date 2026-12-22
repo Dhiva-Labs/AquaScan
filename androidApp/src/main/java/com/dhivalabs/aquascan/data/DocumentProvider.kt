@@ -12,7 +12,6 @@ import android.provider.OpenableColumns
 import com.dhivalabs.aquascan.AquaScanApp
 import java.io.File
 import java.io.FileNotFoundException
-import java.io.IOException
 
 /**
  * Hands a saved PDF to the app the user picked in Share or Open. It is not
@@ -26,7 +25,7 @@ class DocumentProvider : ContentProvider() {
     private fun find(uri: Uri): File? {
         val path = uri.pathSegments
         // Looked up in the list of documents, so no path can lead anywhere else.
-        return if (path.size == 2 && path[0] == FOLDER) AquaScanApp.storage.document(path[1]) else null
+        return if (path.size == 3 && path[0] == FOLDER) AquaScanApp.storage.document(name = path[2], saved = path[1]) else null
     }
 
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
@@ -34,7 +33,7 @@ class DocumentProvider : ContentProvider() {
         val f = find(uri) ?: throw FileNotFoundException("No such document")
         try {
             return AquaScanApp.storage.openPlain(f)
-        } catch (e: IOException) {
+        } catch (e: Exception) {
             throw FileNotFoundException("Cannot open the document").apply { initCause(e) }
         }
     }
@@ -72,8 +71,12 @@ class DocumentProvider : ContentProvider() {
         private const val FOLDER = "documents"
         private val DEFAULT = arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
 
+        /**
+         * Holds the time the document was saved, so that an app that was given
+         * this one can never read another document that gets its name later.
+         */
         fun uri(context: Context, document: File): Uri =
             Uri.Builder().scheme("content").authority("${context.packageName}.files")
-                .appendPath(FOLDER).appendPath(document.name).build()
+                .appendPath(FOLDER).appendPath(document.lastModified().toString()).appendPath(document.name).build()
     }
 }

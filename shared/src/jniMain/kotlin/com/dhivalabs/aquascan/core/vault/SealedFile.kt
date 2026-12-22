@@ -159,8 +159,12 @@ interface DocumentSource : AutoCloseable {
             }
         }
 
-        fun isSealed(file: File): Boolean = file.inputStream().use { input ->
-            SealedFormat.MAGIC.all { input.read() == it.toInt() }
+        fun isSealed(file: File): Boolean = file.inputStream().use { input -> isSealed { input.read(it) } }
+
+        /** [read] fills the array it gets with the start of the file and returns how much there was. */
+        fun isSealed(read: (ByteArray) -> Int): Boolean {
+            val start = ByteArray(SealedFormat.MAGIC.size)
+            return read(start) == start.size && start.contentEquals(SealedFormat.MAGIC)
         }
     }
 }

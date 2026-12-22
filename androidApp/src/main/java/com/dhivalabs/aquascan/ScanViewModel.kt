@@ -133,8 +133,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
     var recognizedText by mutableStateOf("")
 
     init {
-        // Nothing is being scanned yet, so these are photos of a scan that was cut short.
-        storage.cleanOriginals(emptySet())
+        storage.cleanLeftovers()
         refreshLibrary()
     }
 
@@ -274,6 +273,15 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
         revision++
     }
 
+    /** Every photo of this scan, those of removed pages included: they are kept for Undo. */
+    private val photos = HashSet<String>()
+
+    /** The scan was saved or discarded. Another window may hold a scan of its own, so only these go. */
+    private fun dropPhotos() {
+        storage.dropOriginals(photos)
+        photos.clear()
+    }
+
     private val addLock = Mutex()
 
     /**
@@ -287,6 +295,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
                 val edit = withContext(Dispatchers.Default) { runCatching { autoEdit(file) }.getOrNull() }
                     ?: PageEdit(filter = settings.defaultFilter)
                 mutate { add(Page(UUID.randomUUID().toString(), file.name, edit)) }
+                photos += file.name
                 storage.settled(file)
             }
         }
@@ -367,7 +376,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun discardScan() {
-        storage.cleanOriginals(emptySet())
+        dropPhotos()
         document = newDocument()
         selection.clear()
         clearCaches()
@@ -525,7 +534,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
             }
             busyMessage = null
             result.onSuccess { out ->
-                storage.cleanOriginals(emptySet())
+                dropPhotos()
                 document = newDocument()
                 selection.clear()
                 clearCaches()

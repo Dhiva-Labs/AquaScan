@@ -4,14 +4,17 @@ package com.dhivalabs.aquascan.core.vault
 import java.io.File
 import java.io.FileOutputStream
 import java.security.SecureRandom
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Protects a library key with a key that never leaves the device's secure
- * storage (the Android Keystore). Both calls may throw when it is not working.
+ * storage (the Android Keystore). Every [id] has a storage key of its own, so
+ * nothing done for one library key can touch another. Both calls may throw
+ * when the storage is not working.
  */
 interface KeyWrapper {
-    fun wrap(secret: ByteArray): ByteArray
-    fun unwrap(wrapped: ByteArray): ByteArray
+    fun wrap(id: String, secret: ByteArray): ByteArray
+    fun unwrap(id: String, wrapped: ByteArray): ByteArray
 }
 
 /**
@@ -20,44 +23,55 @@ interface KeyWrapper {
  * Documents matter more than tidiness here, so a key file is never deleted or
  * replaced. If the secure storage cannot open an existing key (some phones
  * lose keys in a system update, others fail for a moment), old documents stay
- * sealed and are tried again next time, and new ones get a new key.
+ * sealed and are tried again later, and new ones get a new key.
  */
-class KeyRing(private val dir: File, private val wrapper: KeyWrapper) : KeySource {
-    private val open = LinkedHashMap<String, LibraryKey>()
-    private var current: LibraryKey? = null
-    private var tried = false
+class KeyRing(
+    private val dir: File,
+    private val wrapper: KeyWrapper,
+    private val nanoTime: () -> Long = System::nanoTime,
+) : KeySource {
+    // Keys in use are found without waiting for anything.
+    private val open = ConcurrentHashMap<String, LibraryKey>()
+    @Volatile private var current: LibraryKey? = null
 
-    @Synchronized
-    override fun current(): LibraryKey? {
-        current?.let { return it }
-        if (!tried) {
-            tried = true
-            keyFiles().forEach { load(it) }
+    /** When a key that did not open, or could not be made, was last tried. */
+    private val failed = HashMap<String, Long>()
+
+    override fun current(): LibraryKey? = current ?: synchronized(this) { current ?: choose().also { current = it } }
+
+    /** The newest key that opens; otherwise a new one. */
+    private fun choose(): LibraryKey? {
+        keyFiles().asReversed().forEach { f -> key(f)?.let { return it } }
+        if (justFailed(NEW)) return null
+        return runCatching { create() }.getOrElse {
+            failed[NEW] = nanoTime()
+            null
         }
-        // The newest key that opens; otherwise a new one.
-        current = keyFiles().asReversed().firstNotNullOfOrNull { open[it.nameWithoutExtension] } ?: runCatching { create() }.getOrNull()
-        return current
     }
 
-    @Synchronized
     override fun find(id: ByteArray): LibraryKey? {
         val name = hex(id)
-        open[name]?.let { return it }
-        val file = File(dir, "$name$SUFFIX")
-        return if (file.isFile) load(file) else null
+        return open[name] ?: synchronized(this) { File(dir, "$name$SUFFIX").takeIf { it.isFile }?.let { key(it) } }
     }
 
     private fun keyFiles(): List<File> =
         dir.listFiles { f -> f.name.matches(NAME) }.orEmpty().sortedWith(compareBy({ it.lastModified() }, { it.name }))
 
-    private fun load(file: File): LibraryKey? {
+    /** Secure storage that fails is slow, too, and a library asks for every document. */
+    private fun justFailed(name: String) = failed[name]?.let { nanoTime() - it < PAUSE_NS } == true
+
+    private fun key(file: File): LibraryKey? {
+        val name = file.nameWithoutExtension
+        open[name]?.let { return it }
+        if (justFailed(name)) return null
         repeat(TRIES) { attempt ->
-            runCatching { LibraryKey(unhex(file.nameWithoutExtension), wrapper.unwrap(file.readBytes())) }.getOrNull()?.let {
-                open[file.nameWithoutExtension] = it
+            runCatching { LibraryKey(unhex(name), wrapper.unwrap(name, file.readBytes())) }.getOrNull()?.let {
+                open[name] = it
                 return it
             }
             if (attempt < TRIES - 1) Thread.sleep(50L shl attempt)
         }
+        failed[name] = nanoTime()
         return null
     }
 
@@ -67,18 +81,18 @@ class KeyRing(private val dir: File, private val wrapper: KeyWrapper) : KeySourc
             ByteArray(SealedFormat.ID).also { random.nextBytes(it) },
             ByteArray(32).also { random.nextBytes(it) },
         )
-        val wrapped = wrapper.wrap(key.secret)
-        // Use a key only after proving that it can be read back from disk.
-        check(wrapper.unwrap(wrapped).contentEquals(key.secret)) { "the key does not open again" }
-        dir.mkdirs()
         val name = hex(key.id)
+        val wrapped = wrapper.wrap(name, key.secret)
+        // Use a key only after proving that it can be read back from disk.
+        check(wrapper.unwrap(name, wrapped).contentEquals(key.secret)) { "the key does not open again" }
+        if (dir.mkdirs()) syncFolder(dir.absoluteFile.parentFile)
         val tmp = File(dir, "$name.tmp")
         FileOutputStream(tmp).use {
             it.write(wrapped)
             it.fd.sync()
         }
         val file = File(dir, "$name$SUFFIX")
-        check(tmp.renameTo(file) && file.readBytes().contentEquals(wrapped)) { "cannot store the key" }
+        check(moveSafely(tmp, file) && file.readBytes().contentEquals(wrapped)) { "cannot store the key" }
         open[name] = key
         return key
     }
@@ -86,6 +100,8 @@ class KeyRing(private val dir: File, private val wrapper: KeyWrapper) : KeySourc
     private companion object {
         const val SUFFIX = ".key"
         const val TRIES = 4
+        const val NEW = ""
+        const val PAUSE_NS = 10_000_000_000L
         val NAME = Regex("[0-9a-f]{${2 * SealedFormat.ID}}\\.key")
 
         fun hex(b: ByteArray) = b.joinToString("") { "%02x".format(it) }

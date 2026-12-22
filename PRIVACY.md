@@ -18,8 +18,12 @@ Saved PDFs and the photos of a scan in progress are encrypted with AES-256-GCM. 
 protected by your phone's secure storage (the Android Keystore) and never leaves the phone, so
 a copy of AquaScan's files cannot be read anywhere else. Document names, dates and sizes are
 not encrypted. If a phone's secure storage does not work, AquaScan saves the scan unencrypted
-rather than losing it, and encrypts it as soon as the storage works again. A PDF you share, open
-in another app, save elsewhere or upload is an ordinary, readable PDF there.
+rather than losing it, tells you so, and tries again whenever you save a scan or start AquaScan. A
+PDF you share, open in another app, save elsewhere or upload is an ordinary, readable PDF there.
+
+While you take a photo, and while a document is shown, shared or opened, a readable copy exists in
+AquaScan's private storage for a moment. It is deleted right away, or at the next start if the phone
+stops in between.
 
 Because the key stays on the phone, uninstalling AquaScan, clearing its data or resetting the
 phone deletes your documents for good, and AquaScan keeps itself out of phone backups. Save or

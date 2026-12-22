@@ -114,12 +114,23 @@ def content(path: str) -> bytes:
     return adb("exec-out", f"content read --uri 'content://{PKG}.files/{path}' 2>/dev/null", ok=False)
 
 
+def saved(path: str) -> int:
+    """When a file was saved, in milliseconds: part of a document's address."""
+    seconds, exact = app(f'stat -c "%Y %y" "{path}"').decode().split(" ", 1)
+    fraction = re.search(r":\d\d\.(\d+)", exact)
+    return int(seconds) * 1000 + (int(fraction.group(1)[:3]) if fraction else 0)
+
+
 def main() -> None:
     adb("uninstall", PKG, ok=False)
     adb("install", "-g", sys.argv[1])
     old = two_page_pdf()
     app("mkdir -p files/documents files/originals files/scratch cache")
     app("cat > files/documents/Old.pdf", data=old)
+    # adb does not wait for the last byte, and writing after "touch" would change the date again.
+    if not until(lambda: app("stat -c %s files/documents/Old.pdf").strip() == str(len(old)).encode(), 20):
+        sys.exit("could not write the old PDF")
+    time.sleep(1)
     app(f"touch -d @{OLD_DATE} files/documents/Old.pdf")
     app("cat > files/originals/left.jpg", data=b"\xff\xd8\xff left over")
     app("cat > files/scratch/half", data=b"%PDF half written")
@@ -158,13 +169,19 @@ def main() -> None:
     adb("root")
     adb("wait-for-device")
     time.sleep(2)
-    check("a shared document is the original, byte for byte", content("documents/Old.pdf") == old)
+    check("a shared document is the original, byte for byte", content(f"documents/{OLD_DATE * 1000}/Old.pdf") == old)
     if new:
-        pdf = content("documents/" + new.replace(" ", "%20"))
+        pdf = content(f"documents/{saved("files/documents/" + new)}/" + new.replace(" ", "%20"))
         check("the new PDF is complete", pdf.startswith(b"%PDF-1.7") and pdf.rstrip().endswith(b"%%EOF"), pdf[:40])
         check("it does not carry its title", b"/Title" not in pdf)
-    for path in ("vault/" + keys[0] if keys else "vault/x", f"documents/..%2Fvault%2F{keys[0] if keys else 'x'}", "documents/missing.pdf"):
-        check(f"nothing but documents can be opened ({path.split('/')[0]}/…)", content(path) == b"")
+    key = "vault/" + (keys[0] if keys else "x")
+    for what, path in (
+        ("a key", key),
+        ("a key as a document", f"documents/{saved("files/" + key) if keys else 0}/..%2F{key.replace('/', '%2F')}"),
+        ("a document saved at another time", f"documents/{OLD_DATE * 1000 + 1}/Old.pdf"),
+        ("a missing document", f"documents/{OLD_DATE * 1000}/missing.pdf"),
+    ):
+        check(f"{what} cannot be opened", content(path) == b"")
     check("no temporary file is left after sharing", not files("files/scratch"), files("files/scratch"))
 
     log = adb("logcat", "-d").decode(errors="replace")

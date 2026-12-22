@@ -6,6 +6,8 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.nio.channels.FileChannel
+import java.nio.file.StandardOpenOption
 import java.util.UUID
 
 /**
@@ -35,6 +37,23 @@ class Vault(private val keys: KeySource, private val scratch: File) {
         } catch (t: Throwable) {
             out.close()
             throw t
+        }
+    }
+
+    /**
+     * Like [output], but does nothing before the first byte is written: for
+     * handing to someone who writes on a thread that may wait.
+     */
+    fun outputLater(file: File): OutputStream = object : OutputStream() {
+        private var out: OutputStream? = null
+        private fun out() = out ?: output(file).also { out = it }
+        override fun write(b: Int) = out().write(b)
+        override fun write(b: ByteArray, off: Int, len: Int) = out().write(b, off, len)
+        override fun flush() {
+            out?.flush()
+        }
+        override fun close() {
+            out?.close()
         }
     }
 
@@ -84,7 +103,7 @@ class Vault(private val keys: KeySource, private val scratch: File) {
             if (!DocumentSource.isSealed(sealed)) return false
             sealed.setLastModified(modified)
             synchronized(lock) {
-                return file.isFile && file.length() == length && file.lastModified() == modified && sealed.renameTo(file)
+                return file.isFile && file.length() == length && file.lastModified() == modified && moveSafely(sealed, file)
             }
         } finally {
             sealed.delete()  // gone already when it was moved
@@ -115,4 +134,20 @@ class Vault(private val keys: KeySource, private val scratch: File) {
     private companion object {
         const val BUFFER = 64 * 1024
     }
+}
+
+/**
+ * Renames a finished file to its place and makes sure that this, too, is on
+ * the disk: without it, a power cut seconds later can undo the rename, and by
+ * then the photos a document was made from are gone.
+ */
+fun moveSafely(from: File, to: File): Boolean {
+    if (!from.renameTo(to)) return false
+    syncFolder(to.absoluteFile.parentFile)
+    return true
+}
+
+/** Where a system does not allow it (Windows), the file system takes care of it. */
+internal fun syncFolder(dir: File?) {
+    if (dir != null) runCatching { FileChannel.open(dir.toPath(), StandardOpenOption.READ).use { it.force(true) } }
 }

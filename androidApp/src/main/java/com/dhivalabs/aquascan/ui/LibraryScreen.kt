@@ -97,6 +97,8 @@ import com.dhivalabs.aquascan.SortOrder
 import com.dhivalabs.aquascan.cloud.CloudSync
 import com.dhivalabs.aquascan.data.DocumentProvider
 import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -130,8 +132,9 @@ fun LibraryScreen(vm: ScanViewModel) {
     LaunchedEffect(notice) {
         if (notice != null) {
             vm.exportNotice = null
+            val encrypted = withContext(Dispatchers.IO) { vm.storage.isEncrypted(notice) }
             val r = snackbar.showSnackbar(
-                ctx.getString(R.string.export_done, notice.nameWithoutExtension),
+                ctx.getString(if (encrypted) R.string.export_done else R.string.export_done_plain, notice.nameWithoutExtension),
                 actionLabel = ctx.getString(R.string.action_share),
                 withDismissAction = true,
                 duration = SnackbarDuration.Long,

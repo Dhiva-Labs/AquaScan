@@ -36,6 +36,7 @@ import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -528,7 +529,8 @@ private fun ExportSheet(
         containerColor = MaterialTheme.colorScheme.surfaceContainer,
     ) {
         Column(
-            Modifier.padding(horizontal = 24.dp).padding(bottom = 24.dp),
+            // On small screens and with large text the options scroll; the button below always shows.
+            Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Row(verticalAlignment = Alignment.Bottom) {
@@ -599,23 +601,22 @@ private fun ExportSheet(
                 Checkbox(checked = keepDefaults, onCheckedChange = { keepDefaults = it })
                 Text(stringResource(R.string.export_remember), style = MaterialTheme.typography.bodyMedium)
             }
-            Spacer(Modifier.height(4.dp))
-            Button(
-                onClick = {
-                    if (keepDefaults) {
-                        s.pageSize = size
-                        s.quality = quality
-                        if (vm.ocrLanguages.isNotEmpty()) s.searchable = searchable
-                    }
-                    onExport(title, size, quality, searchable)
-                },
-                enabled = title.isNotBlank(),
-                modifier = Modifier.fillMaxWidth().height(52.dp).pressScale(),
-            ) {
-                Ic(R.drawable.ic_pdf, null, Modifier.size(20.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(stringResource(R.string.action_export))
-            }
+        }
+        Button(
+            onClick = {
+                if (keepDefaults) {
+                    s.pageSize = size
+                    s.quality = quality
+                    if (vm.ocrLanguages.isNotEmpty()) s.searchable = searchable
+                }
+                onExport(title, size, quality, searchable)
+            },
+            enabled = title.isNotBlank(),
+            modifier = Modifier.padding(horizontal = 24.dp).padding(top = 16.dp, bottom = 24.dp).fillMaxWidth().height(52.dp).pressScale(),
+        ) {
+            Ic(R.drawable.ic_pdf, null, Modifier.size(20.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(stringResource(R.string.action_export))
         }
     }
 }

@@ -188,16 +188,8 @@ private fun CameraContent(vm: ScanViewModel) {
     fun takePhoto() {
         if (busy) return
         val file = vm.storage.newOriginal()
-        val sealed = try {
-            vm.storage.vault.output(file)
-        } catch (_: IOException) {
-            // No space left.
-            vm.storage.dropOriginal(file)
-            progress = 0f
-            armed = false
-            Toast.makeText(ctx, R.string.capture_failed, Toast.LENGTH_SHORT).show()
-            return
-        }
+        // CameraX writes on a thread of its own, so nothing here waits for the disk or the key.
+        val sealed = vm.storage.vault.outputLater(file)
         busy = true
         armed = false
         lastCaptured = outline
