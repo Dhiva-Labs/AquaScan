@@ -25,8 +25,8 @@ void quad_output_size(const Quad& q, int* w, int* h);
 double quad_area(const Quad& q);
 bool quad_is_convex(const Quad& q);
 
-// Flattens the quad region of src into an out_w x out_h image with bilinear
-// sampling. Processes one output row at a time; no extra full-size buffers.
+// Flattens the quad region of src into an out_w x out_h image (see warp.h).
+// Empty when the quad is degenerate.
 Image warp_perspective(const Image& src, const Quad& q, int out_w, int out_h);
 
 }  // namespace aq

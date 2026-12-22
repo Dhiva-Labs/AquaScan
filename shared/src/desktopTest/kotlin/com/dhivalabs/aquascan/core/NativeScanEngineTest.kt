@@ -5,10 +5,13 @@ import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import kotlin.math.hypot
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
+import kotlin.test.assertNotSame
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class NativeScanEngineTest {
@@ -137,6 +140,45 @@ class NativeScanEngineTest {
     fun renderAppliesRotation() {
         val img = engine.render(photo(), PageEdit(crop = truth.toRelative(1600, 1200), rotation = 1, filter = ScanFilter.ORIGINAL))
         assertTrue(img.height > img.width, "page should be portrait after one turn: $img")
+    }
+
+    @Test
+    fun renderInOnePassMatchesTheSeparateSteps() {
+        val photo = photo(channels = 4)
+        for (filter in ScanFilter.entries) {
+            val edit = PageEdit(crop = truth.toRelative(1600, 1200), rotation = 3, filter = filter)
+            val page = engine.render(photo, edit)
+            assertTrue(page.height > page.width, "this page is wider than high, so three turns make it upright: $page")
+            assertEquals(if (filter == ScanFilter.GRAYSCALE || filter == ScanFilter.BLACK_WHITE) 1 else 3, page.channels)
+            assertEquals(page.width * page.height * page.channels, page.pixels.size)
+        }
+        val turned = engine.render(photo(), PageEdit(rotation = 2, filter = ScanFilter.ORIGINAL))
+        assertContentEquals(engine.rotate(photo(), 2).pixels, turned.pixels)
+    }
+
+    @Test
+    fun pageWithoutEditsIsNotCopied() {
+        val img = photo()
+        assertSame(img, engine.render(img, PageEdit(filter = ScanFilter.ORIGINAL)))
+        assertNotSame(img, engine.render(img, PageEdit()))  // the default look is Enhance
+    }
+
+    @Test
+    fun shrinkAverages() {
+        val img = ScanImage(400, 400, 1, ByteArray(160_000) { if ((it / 400 + it % 400) % 2 == 0) -1 else 0 })
+        val small = engine.shrink(img, 100, 100)
+        assertTrue(small.pixels.all { (it.toInt() and 0xFF) in 120..135 })
+        assertFailsWith<AquaScanException> { engine.shrink(img, 500, 500) }
+    }
+
+    @Test
+    fun renderRejectsBrokenCrops() {
+        val img = photo()
+        val nan = Quad(Point(Float.NaN, 0f), Point(1f, 0f), Point(1f, 1f), Point(0f, 1f))
+        val line = Quad(Point(0f, 0f), Point(.5f, .5f), Point(1f, 1f), Point(.2f, .2f))
+        for (q in listOf(nan, line)) assertFailsWith<AquaScanException> { engine.render(img, PageEdit(crop = q)) }
+        assertTrue(NativeScan.warp(img.pixels, 9999, 9999, 3, truth.toArray(), 10, 10, ByteArray(300)) < 0)
+        assertTrue(NativeScan.warp(img.pixels, img.width, img.height, 3, truth.toArray(), 100, 100, ByteArray(10)) < 0)
     }
 
     @Test

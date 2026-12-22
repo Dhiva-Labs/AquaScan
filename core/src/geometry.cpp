@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <cmath>
 
+#include "aquascan/warp.h"
+
 namespace aq {
 
 PointF Homography::apply(PointF p) const {
@@ -99,35 +101,10 @@ bool quad_is_convex(const Quad& q) {
 
 Image warp_perspective(const Image& src, const Quad& q, int out_w, int out_h) {
     if (src.empty() || out_w <= 0 || out_h <= 0) return {};
-    const PointF dst[4] = {{0, 0}, {static_cast<float>(out_w), 0},
-                           {static_cast<float>(out_w), static_cast<float>(out_h)}, {0, static_cast<float>(out_h)}};
-    Homography h;  // output -> source
-    if (!solve_homography(dst, q.p, &h)) return {};
+    const WarpMesh mesh = perspective_mesh(q, out_w, out_h);
+    if (mesh.empty()) return {};
     Image out(out_w, out_h, src.channels);
-    const int ch = src.channels;
-    const float maxx = static_cast<float>(src.width - 1), maxy = static_cast<float>(src.height - 1);
-    for (int y = 0; y < out_h; ++y) {
-        uint8_t* d = out.row(y);
-        const double py = y + 0.5;
-        for (int x = 0; x < out_w; ++x) {
-            const double px = x + 0.5;
-            const double w = h.m[6] * px + h.m[7] * py + h.m[8];
-            float sx = static_cast<float>((h.m[0] * px + h.m[1] * py + h.m[2]) / w) - 0.5f;
-            float sy = static_cast<float>((h.m[3] * px + h.m[4] * py + h.m[5]) / w) - 0.5f;
-            sx = std::clamp(sx, 0.0f, maxx);
-            sy = std::clamp(sy, 0.0f, maxy);
-            const int x0 = static_cast<int>(sx), y0 = static_cast<int>(sy);
-            const int x1 = std::min(x0 + 1, src.width - 1), y1 = std::min(y0 + 1, src.height - 1);
-            const float wx = sx - x0, wy = sy - y0;
-            const uint8_t* r0 = src.row(y0);
-            const uint8_t* r1 = src.row(y1);
-            for (int c = 0; c < ch; ++c) {
-                const float v = (r0[x0 * ch + c] * (1 - wx) + r0[x1 * ch + c] * wx) * (1 - wy) +
-                                (r1[x0 * ch + c] * (1 - wx) + r1[x1 * ch + c] * wx) * wy;
-                d[x * ch + c] = static_cast<uint8_t>(v + 0.5f);
-            }
-        }
-    }
+    if (!warp_with_mesh(src, mesh, out)) return {};
     return out;
 }
 

@@ -8,6 +8,11 @@ namespace aq {
 
 Image to_gray(const Image& src);
 
+// Box-filter downscale of a view into caller memory; out must not be larger
+// than src in either direction. Alpha is dropped, colour becomes gray when
+// out has one channel.
+void shrink_into(const ImageView& src, const MutableView& out);
+
 // Box-filter downscale (good quality, no aliasing); bilinear when upscaling.
 Image resize(const Image& src, int out_w, int out_h);
 
@@ -36,6 +41,10 @@ Image adaptive_threshold(const Image& gray, int block, int c);
 // Rotates by 90 degrees clockwise `turns` times (negative = counter-clockwise).
 Image rotate90(const Image& src, int turns);
 
+// Same, into caller memory of the right size. The channel counts may differ:
+// alpha is dropped, so this also turns RGBA into RGB.
+void rotate_into(const ImageView& src, int turns, const MutableView& out);
+
 enum class Filter {
     Original = 0,
     Grayscale = 1,
@@ -47,5 +56,12 @@ enum class Filter {
 // Applies a scan filter. Output may have fewer channels than input
 // (Grayscale and BlackWhite return 1 channel).
 Image apply_filter(const Image& src, Filter f);
+
+// True for the filters whose result has one channel.
+bool filter_is_gray(Filter f);
+
+// The same filters without copies of the page: the image is changed in place.
+// Filters with a gray result expect a 1-channel image. Runs on several cores.
+void filter_in_place(const MutableView& img, Filter f);
 
 }  // namespace aq

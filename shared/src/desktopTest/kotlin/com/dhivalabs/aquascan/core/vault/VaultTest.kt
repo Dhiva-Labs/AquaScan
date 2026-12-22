@@ -170,6 +170,7 @@ class VaultTest {
         val f = vault.seal { data.inputStream() }
         assertTrue(DocumentSource.isSealed(f))
         assertContentEquals(data, vault.input(f).use { it.readBytes() })
+        assertContentEquals(data, vault.read(f))
         assertEquals(listOf(f), scratch.listFiles()!!.toList())
         vault.clearScratch()
         assertTrue(scratch.listFiles()!!.isEmpty())

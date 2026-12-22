@@ -6,6 +6,8 @@
 #include <cstdlib>
 #include <vector>
 
+#include "parallel.h"
+
 namespace aq {
 
 namespace {
@@ -15,158 +17,322 @@ inline uint8_t clamp_u8(float v) {
 }
 inline uint8_t clamp_u8i(int v) { return static_cast<uint8_t>(v < 0 ? 0 : (v > 255 ? 255 : v)); }
 
-// Value at a given fraction (0..1) of the histogram of one channel.
-int percentile(const Image& img, int channel, float frac) {
-    long long hist[256] = {0};
-    const size_t n = static_cast<size_t>(img.width) * img.height;
-    const uint8_t* p = img.data.data() + channel;
-    for (size_t i = 0; i < n; ++i, p += img.channels) hist[*p]++;
-    const long long target = static_cast<long long>(frac * static_cast<double>(n));
-    long long acc = 0;
-    for (int v = 0; v < 256; ++v) {
-        acc += hist[v];
-        if (acc > target) return v;
-    }
-    return 255;
-}
+inline int luma(const uint8_t* p) { return (p[0] * 77 + p[1] * 150 + p[2] * 29 + 128) >> 8; }
 
-// Gray (max-filtered) background estimate at low resolution, per channel.
-// Text and lines are dark and thin, so a local max removes them and leaves
-// the paper's lighting.
-Image background_map(const Image& src, int* cell) {
-    const int longest = std::max(src.width, src.height);
-    int c = std::max(4, longest / 96);
-    *cell = c;
-    const int bw = std::max(1, (src.width + c - 1) / c);
-    const int bh = std::max(1, (src.height + c - 1) / c);
+// Lighting estimate at low resolution, per channel. Text and lines are dark
+// and thin, so a local maximum removes them and leaves the paper's lighting.
+// Stored as the gain that brings the paper to white, in 4.12 fixed point.
+struct LightMap {
+    int cell = 1;
+    int cols = 0, rows = 0, channels = 0;
+    std::vector<uint16_t> gain;
+    const uint16_t* row(int y) const { return &gain[static_cast<size_t>(y) * cols * channels]; }
+};
+
+LightMap light_map(const ImageView& src) {
+    LightMap m;
+    const int ch = src.channels, longest = std::max(src.width, src.height);
+    const int c = std::max(4, longest / 96);
+    const int bw = std::max(1, (src.width + c - 1) / c), bh = std::max(1, (src.height + c - 1) / c);
     // Per cell: a bright percentile approximated by the max of 2x2 sub-means,
     // robust to single hot pixels.
-    Image small(bw, bh, src.channels);
-    for (int by = 0; by < bh; ++by) {
-        for (int bx = 0; bx < bw; ++bx) {
-            const int x0 = bx * c, y0 = by * c;
-            const int x1 = std::min(src.width, x0 + c), y1 = std::min(src.height, y0 + c);
-            const int xm = (x0 + x1) / 2, ym = (y0 + y1) / 2;
-            for (int ch = 0; ch < src.channels; ++ch) {
-                int best = 0;
-                const int qx[3] = {x0, xm, x1};
-                const int qy[3] = {y0, ym, y1};
-                for (int qyi = 0; qyi < 2; ++qyi) {
-                    for (int qxi = 0; qxi < 2; ++qxi) {
-                        long long sum = 0;
-                        int cnt = 0;
-                        for (int y = qy[qyi]; y < qy[qyi + 1]; ++y) {
-                            const uint8_t* r = src.row(y);
-                            for (int x = qx[qxi]; x < qx[qxi + 1]; ++x) {
-                                sum += r[x * src.channels + ch];
-                                ++cnt;
+    Image small(bw, bh, ch);
+    parallel_blocks(bh, 4, [&](int b0, int b1) {
+        std::vector<uint32_t> sum(static_cast<size_t>(bw) * 2 * ch);
+        for (int by = b0; by < b1; ++by) {
+            const int y0 = by * c, y1 = std::min(src.height, y0 + c), ym = (y0 + y1) / 2;
+            uint8_t* out = small.row(by);
+            std::fill(out, out + static_cast<size_t>(bw) * ch, uint8_t{0});
+            for (int half = 0; half < 2; ++half) {
+                const int ya = half ? ym : y0, yb = half ? y1 : ym;
+                if (ya >= yb) continue;
+                std::fill(sum.begin(), sum.end(), 0u);
+                for (int y = ya; y < yb; ++y) {
+                    const uint8_t* r = src.row(y);
+                    for (int bx = 0; bx < bw; ++bx) {
+                        const int x0 = bx * c, x1 = std::min(src.width, x0 + c), xm = (x0 + x1) / 2;
+                        for (int side = 0; side < 2; ++side) {
+                            uint32_t* acc = &sum[static_cast<size_t>(bx * 2 + side) * ch];
+                            const uint8_t* p = r + static_cast<size_t>(side ? xm : x0) * ch;
+                            const int n = side ? x1 - xm : xm - x0;
+                            if (ch == 1) {
+                                uint32_t t = 0;
+                                for (int i = 0; i < n; ++i) t += p[i];
+                                acc[0] += t;
+                            } else {
+                                uint32_t t0 = 0, t1 = 0, t2 = 0;
+                                for (int i = 0; i < n; ++i) {
+                                    t0 += p[3 * i];
+                                    t1 += p[3 * i + 1];
+                                    t2 += p[3 * i + 2];
+                                }
+                                acc[0] += t0;
+                                acc[1] += t1;
+                                acc[2] += t2;
                             }
                         }
-                        if (cnt) best = std::max(best, static_cast<int>(sum / cnt));
                     }
                 }
-                small.at(bx, by, ch) = static_cast<uint8_t>(best);
+                for (int bx = 0; bx < bw; ++bx) {
+                    const int x0 = bx * c, x1 = std::min(src.width, x0 + c), xm = (x0 + x1) / 2;
+                    for (int side = 0; side < 2; ++side) {
+                        const uint32_t cnt = static_cast<uint32_t>((side ? x1 - xm : xm - x0) * (yb - ya));
+                        if (!cnt) continue;
+                        for (int k = 0; k < ch; ++k) {
+                            const uint32_t v = sum[static_cast<size_t>(bx * 2 + side) * ch + k] / cnt;
+                            out[bx * ch + k] = std::max(out[bx * ch + k], static_cast<uint8_t>(v));
+                        }
+                    }
+                }
             }
         }
-    }
+    }, 8);
     // Grow bright areas over remaining dark marks, then smooth.
-    Image grown(bw, bh, src.channels);
+    Image grown(bw, bh, ch);
     const int r = 2;
-    for (int y = 0; y < bh; ++y) {
-        for (int x = 0; x < bw; ++x) {
-            for (int ch = 0; ch < src.channels; ++ch) {
-                int m = 0;
+    for (int y = 0; y < bh; ++y)
+        for (int x = 0; x < bw; ++x)
+            for (int k = 0; k < ch; ++k) {
+                int v = 0;
                 for (int dy = -r; dy <= r; ++dy) {
                     const int yy = std::clamp(y + dy, 0, bh - 1);
-                    for (int dx = -r; dx <= r; ++dx) {
-                        const int xx = std::clamp(x + dx, 0, bw - 1);
-                        m = std::max(m, static_cast<int>(small.at(xx, yy, ch)));
-                    }
+                    for (int dx = -r; dx <= r; ++dx) v = std::max(v, static_cast<int>(small.at(std::clamp(x + dx, 0, bw - 1), yy, k)));
                 }
-                grown.at(x, y, ch) = static_cast<uint8_t>(m);
+                grown.at(x, y, k) = static_cast<uint8_t>(v);
             }
-        }
-    }
-    return gaussian_blur(grown, 2.0f);
+    const Image bg = gaussian_blur(grown, 2.0f);
+    m.cell = c;
+    m.cols = bw;
+    m.rows = bh;
+    m.channels = ch;
+    m.gain.resize(bg.data.size());
+    for (size_t i = 0; i < bg.data.size(); ++i) m.gain[i] = static_cast<uint16_t>(255 * 4096 / std::max<int>(bg.data[i], 16));
+    return m;
 }
 
-// Divides each pixel by the lighting estimate, which removes shadows and
-// uneven light. Works row by row; the only extra memory is the small map.
-Image normalize_lighting(const Image& src) {
-    int cell = 1;
-    const Image bg = background_map(src, &cell);
-    Image out(src.width, src.height, src.channels);
-    const float inv = 1.0f / static_cast<float>(cell);
-    for (int y = 0; y < src.height; ++y) {
-        const float fy = std::clamp((y + 0.5f) * inv - 0.5f, 0.0f, static_cast<float>(bg.height - 1));
-        const int y0 = static_cast<int>(fy);
-        const int y1 = std::min(y0 + 1, bg.height - 1);
-        const float wy = fy - y0;
-        const uint8_t* s = src.row(y);
-        uint8_t* d = out.row(y);
-        for (int x = 0; x < src.width; ++x) {
-            const float fx = std::clamp((x + 0.5f) * inv - 0.5f, 0.0f, static_cast<float>(bg.width - 1));
-            const int x0 = static_cast<int>(fx);
-            const int x1 = std::min(x0 + 1, bg.width - 1);
-            const float wx = fx - x0;
-            for (int ch = 0; ch < src.channels; ++ch) {
-                const float b = (bg.at(x0, y0, ch) * (1 - wx) + bg.at(x1, y0, ch) * wx) * (1 - wy) +
-                                (bg.at(x0, y1, ch) * (1 - wx) + bg.at(x1, y1, ch) * wx) * wy;
-                const float v = s[x * src.channels + ch] * 255.0f / std::max(b, 16.0f);
-                d[x * src.channels + ch] = clamp_u8(v);
+// Divides each pixel by the lighting estimate, in place, which removes
+// shadows and uneven light. Rows are independent.
+void normalize_lighting(const MutableView& img) {
+    const LightMap m = light_map(img);
+    const int ch = img.channels, w = img.width;
+    const size_t n = static_cast<size_t>(w) * ch;
+    parallel_blocks(img.height, 32, [&](int y0, int y1) {
+        // The gain of a row is interpolated between two map rows that were
+        // stretched to full width once, so the pixel loop is one multiply.
+        std::vector<uint16_t> wide[2] = {std::vector<uint16_t>(n), std::vector<uint16_t>(n)};
+        int have[2] = {-1, -1};
+        const auto stretch = [&](int row, std::vector<uint16_t>& out) {
+            const uint16_t* g = m.row(row);
+            for (int x = 0; x < w;) {
+                const float fx = (static_cast<float>(x) + 0.5f) / static_cast<float>(m.cell) - 0.5f;
+                const int c0 = std::clamp(static_cast<int>(std::floor(fx)), 0, m.cols - 1), c1 = std::min(c0 + 1, m.cols - 1);
+                // End of the span that shares c0: its position reaches c0 + 1.
+                const int end = std::min(w, std::max(x + 1, static_cast<int>(std::ceil((static_cast<float>(c0) + 1.5f) * static_cast<float>(m.cell) - 0.5f))));
+                const int32_t t0 = static_cast<int32_t>(std::clamp(fx - static_cast<float>(c0), 0.0f, 1.0f) * 65536.0f);
+                const int32_t dt = fx < 0 || c1 == c0 ? 0 : 65536 / m.cell;
+                for (int k = 0; k < ch; ++k) {
+                    const int32_t a = g[c0 * ch + k], d = static_cast<int32_t>(g[c1 * ch + k]) - a;
+                    uint16_t* o = &out[static_cast<size_t>(x) * ch + k];
+                    int64_t acc = static_cast<int64_t>(d) * t0;
+                    const int64_t inc = static_cast<int64_t>(d) * dt;
+                    for (int i = x; i < end; ++i, o += ch, acc += inc) *o = static_cast<uint16_t>(a + static_cast<int32_t>(acc >> 16));
+                }
+                x = end;
+            }
+        };
+        for (int y = y0; y < y1; ++y) {
+            const float fy = std::clamp((static_cast<float>(y) + 0.5f) / static_cast<float>(m.cell) - 0.5f, 0.0f, static_cast<float>(m.rows - 1));
+            const int r0 = static_cast<int>(fy), r1 = std::min(r0 + 1, m.rows - 1);
+            if (have[0] != r0) {
+                if (have[1] == r0) {
+                    wide[0].swap(wide[1]);
+                    std::swap(have[0], have[1]);
+                } else {
+                    stretch(r0, wide[0]);
+                    have[0] = r0;
+                }
+            }
+            if (have[1] != r1) {
+                stretch(r1, wide[1]);
+                have[1] = r1;
+            }
+            const uint32_t w1 = static_cast<uint32_t>((fy - static_cast<float>(r0)) * 256.0f), w0 = 256 - w1;
+            const uint16_t* a = wide[0].data();
+            const uint16_t* b = wide[1].data();
+            uint8_t* d = img.row(y);
+            for (size_t i = 0; i < n; ++i) {
+                const uint32_t g = (a[i] * w0 + b[i] * w1) >> 8;
+                const uint32_t v = (d[i] * g + 2048) >> 12;
+                d[i] = static_cast<uint8_t>(v > 255 ? 255 : v);
             }
         }
-    }
-    return out;
+    });
 }
 
-}  // namespace
-
-namespace {
-
-// Unsharp mask driven by luminance: crisper strokes without colour fringes.
-// The detail is added equally to every channel, and tiny differences (paper
-// grain, JPEG noise) are left alone so the background stays clean.
-void sharpen_text(Image& img) {
-    const Image g = to_gray(img);
-    const float sigma = std::max(1.0f, static_cast<float>(std::max(img.width, img.height)) / 2400.0f);
-    const Image soft = gaussian_blur(g, sigma);
-    const float amount = 0.7f;
-    const size_t n = static_cast<size_t>(img.width) * img.height;
-    for (size_t i = 0; i < n; ++i) {
-        const int d = static_cast<int>(g.data[i]) - static_cast<int>(soft.data[i]);
-        if (d > -4 && d < 4) continue;
-        const float add = amount * static_cast<float>(d);
-        for (int c = 0; c < img.channels; ++c) {
-            uint8_t& v = img.data[i * static_cast<size_t>(img.channels) + static_cast<size_t>(c)];
-            v = clamp_u8(static_cast<float>(v) + add);
-        }
+// Brightness values below which the given shares of the pixels lie. A sample
+// of the rows is plenty for a page.
+void gray_percentiles(const ImageView& img, float f0, float f1, int* v0, int* v1) {
+    long long hist[256] = {0};
+    const int step = std::max(1, img.height / 700);
+    long long n = 0;
+    for (int y = step / 2; y < img.height; y += step) {
+        const uint8_t* p = img.row(y);
+        for (int x = 0; x < img.width; ++x, p += img.channels) hist[img.channels >= 3 ? luma(p) : *p]++;
+        n += img.width;
     }
+    const auto at = [&](float f) {
+        const long long target = static_cast<long long>(f * static_cast<double>(n));
+        long long acc = 0;
+        for (int v = 0; v < 256; ++v) {
+            acc += hist[v];
+            if (acc > target) return v;
+        }
+        return 255;
+    };
+    *v0 = at(f0);
+    *v1 = at(f1);
+}
+
+std::vector<uint32_t> gaussian_kernel(float sigma, uint32_t total) {
+    const int r = std::max(1, static_cast<int>(std::ceil(sigma * 3)));
+    std::vector<double> f(static_cast<size_t>(2 * r + 1));
+    double sum = 0;
+    for (int i = -r; i <= r; ++i) sum += f[static_cast<size_t>(i + r)] = std::exp(-(i * i) / (2.0 * sigma * sigma));
+    std::vector<uint32_t> k(f.size());
+    uint32_t used = 0;
+    for (size_t i = 0; i < f.size(); ++i) used += k[i] = static_cast<uint32_t>(std::lround(f[i] / sum * total));
+    k[static_cast<size_t>(r)] += total - used;
+    return k;
+}
+
+// Tone curve plus unsharp mask driven by luminance: crisper strokes without
+// colour fringes. The detail is added equally to every channel, and tiny
+// differences (paper grain, JPEG noise) are left alone so the background
+// stays clean. Extra memory: one gray copy of the page.
+void tone_and_sharpen(const MutableView& img, const uint8_t lut[256]) {
+    const int w = img.width, h = img.height, ch = img.channels;
+    Image gray(w, h, 1);
+    parallel_blocks(h, 32, [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y) {
+            uint8_t* p = img.row(y);
+            for (size_t i = 0; i < static_cast<size_t>(w) * ch; ++i) p[i] = lut[p[i]];
+            uint8_t* g = gray.row(y);
+            if (ch == 1) std::copy(p, p + w, g);
+            else
+                for (int x = 0; x < w; ++x, p += ch) g[x] = static_cast<uint8_t>(luma(p));
+        }
+    });
+    const float sigma = std::max(1.0f, static_cast<float>(std::max(w, h)) / 2400.0f);
+    const std::vector<uint32_t> k = gaussian_kernel(sigma, 256);
+    const int r = static_cast<int>(k.size() / 2);
+    parallel_blocks(h, 32, [&](int y0, int y1) {
+        std::vector<uint16_t> col(static_cast<size_t>(w + 2 * r));
+        std::vector<uint32_t> acc(static_cast<size_t>(w));
+        for (int y = y0; y < y1; ++y) {
+            // Vertical pass into 8.8 fixed point, then horizontal.
+            std::fill(col.begin(), col.end(), uint16_t{0});
+            uint16_t* c = col.data() + r;
+            for (int t = -r; t <= r; ++t) {
+                const uint8_t* g = gray.row(std::clamp(y + t, 0, h - 1));
+                const uint16_t kv = static_cast<uint16_t>(k[static_cast<size_t>(t + r)]);
+                for (int x = 0; x < w; ++x) c[x] = static_cast<uint16_t>(c[x] + g[x] * kv);
+            }
+            for (int i = 1; i <= r; ++i) {
+                c[-i] = c[0];
+                c[w - 1 + i] = c[w - 1];
+            }
+            std::fill(acc.begin(), acc.end(), 0u);
+            for (int t = -r; t <= r; ++t) {
+                const uint16_t* q = c + t;
+                const uint32_t kv = k[static_cast<size_t>(t + r)];
+                for (int x = 0; x < w; ++x) acc[static_cast<size_t>(x)] += q[x] * kv;
+            }
+            const uint8_t* g = gray.row(y);
+            uint8_t* p = img.row(y);
+            for (int x = 0; x < w; ++x, p += ch) {
+                const int d = static_cast<int>(g[x]) - static_cast<int>((acc[static_cast<size_t>(x)] + 32768) >> 16);
+                if (d > -4 && d < 4) continue;
+                const int add = (d * 179 + 128) >> 8;  // 70 %
+                for (int i = 0; i < ch; ++i) p[i] = clamp_u8i(p[i] + add);
+            }
+        }
+    });
+}
+
+// Pixels darker than the mean of their neighbourhood minus c become black.
+// Keeps one running sum per column, so the extra memory is a few rows.
+void threshold_into(const ImageView& g, int block, int c, const MutableView& out) {
+    const int w = g.width, h = g.height, r = std::max(1, block / 2);
+    parallel_blocks(h, 128, [&](int y0, int y1) {
+        std::vector<uint32_t> col(static_cast<size_t>(w), 0);
+        std::vector<uint32_t> pre(static_cast<size_t>(w) + 1);
+        int top = std::max(0, y0 - r), bottom = top;  // rows [top, bottom) are in col
+        for (int y = y0; y < y1; ++y) {
+            const int want_top = std::max(0, y - r), want_bottom = std::min(h, y + r + 1);
+            for (; bottom < want_bottom; ++bottom) {
+                const uint8_t* s = g.row(bottom);
+                for (int x = 0; x < w; ++x) col[static_cast<size_t>(x)] += s[x];
+            }
+            for (; top < want_top; ++top) {
+                const uint8_t* s = g.row(top);
+                for (int x = 0; x < w; ++x) col[static_cast<size_t>(x)] -= s[x];
+            }
+            // Wraps around on very wide windows, but differences stay right.
+            pre[0] = 0;
+            for (int x = 0; x < w; ++x) pre[static_cast<size_t>(x) + 1] = pre[static_cast<size_t>(x)] + col[static_cast<size_t>(x)];
+            const uint8_t* s = g.row(y);
+            uint8_t* d = out.row(y);
+            const int rows = want_bottom - want_top;
+            const auto one = [&](int x, int x0, int x1) {
+                const uint32_t area = static_cast<uint32_t>((x1 - x0) * rows);
+                const uint32_t sum = pre[static_cast<size_t>(x1)] - pre[static_cast<size_t>(x0)];
+                // s < sum / area - c, without the division.
+                d[x] = (static_cast<uint32_t>(s[x]) + static_cast<uint32_t>(c)) * area < sum ? 0 : 255;
+            };
+            const int a = std::min(w, r), b = std::max(a, w - r - 1);
+            for (int x = 0; x < a; ++x) one(x, 0, std::min(w, x + r + 1));
+            const uint32_t area = static_cast<uint32_t>((2 * r + 1) * rows);
+            const uint32_t* p0 = pre.data() - r;
+            const uint32_t* p1 = pre.data() + r + 1;
+            for (int x = a; x < b; ++x) d[x] = (s[x] + static_cast<uint32_t>(c)) * area < p1[x] - p0[x] ? 0 : 255;
+            for (int x = b; x < w; ++x) one(x, std::max(0, x - r), std::min(w, x + r + 1));
+        }
+    });
 }
 
 // Clears isolated black dots (paper texture, sensor noise) left by
 // thresholding: a black pixel with at most one black neighbour turns white.
-void despeckle(Image& bw) {
+void despeckle(const MutableView& bw) {
     const int w = bw.width, h = bw.height;
     if (w < 3 || h < 3) return;
     std::vector<uint8_t> prev(bw.row(0), bw.row(0) + w), cur(static_cast<size_t>(w));
     for (int y = 1; y < h - 1; ++y) {
-        std::copy(bw.row(y), bw.row(y) + w, cur.begin());
-        const uint8_t* next = bw.row(y + 1);
         uint8_t* out = bw.row(y);
+        const uint8_t* next = bw.row(y + 1);
+        std::copy(out, out + w, cur.begin());
+        const uint8_t* c = cur.data();
+        const uint8_t* p = prev.data();
+        // 255 = white, so the sum of (v & 1) counts white neighbours.
         for (int x = 1; x < w - 1; ++x) {
-            if (cur[static_cast<size_t>(x)] != 0) continue;
-            int black = 0;
-            for (int dx = -1; dx <= 1; ++dx) {
-                black += prev[static_cast<size_t>(x + dx)] == 0;
-                black += next[x + dx] == 0;
-            }
-            black += cur[static_cast<size_t>(x - 1)] == 0;
-            black += cur[static_cast<size_t>(x + 1)] == 0;
-            if (black <= 1) out[x] = 255;
+            const int white = (p[x - 1] & 1) + (p[x] & 1) + (p[x + 1] & 1) + (c[x - 1] & 1) + (c[x + 1] & 1) + (next[x - 1] & 1) + (next[x] & 1) + (next[x + 1] & 1);
+            out[x] = static_cast<uint8_t>(white >= 7 ? 255 : c[x]);
         }
         prev.swap(cur);
     }
+}
+
+void gray_into(const ImageView& src, const MutableView& dst) {
+    parallel_blocks(src.height, 64, [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y) {
+            const uint8_t* s = src.row(y);
+            uint8_t* d = dst.row(y);
+            if (src.channels == 1) {
+                if (s != d) std::copy(s, s + src.width, d);
+            } else {
+                for (int x = 0; x < src.width; ++x, s += src.channels) d[x] = static_cast<uint8_t>(luma(s));  // ITU-R BT.601
+            }
+        }
+    });
 }
 
 }  // namespace
@@ -174,61 +340,72 @@ void despeckle(Image& bw) {
 Image to_gray(const Image& src) {
     if (src.channels == 1) return src;
     Image out(src.width, src.height, 1);
-    const size_t n = static_cast<size_t>(src.width) * src.height;
-    const uint8_t* s = src.data.data();
-    for (size_t i = 0; i < n; ++i, s += src.channels) {
-        // ITU-R BT.601 luma in fixed point.
-        out.data[i] = static_cast<uint8_t>((s[0] * 77 + s[1] * 150 + s[2] * 29 + 128) >> 8);
-    }
+    gray_into(src, out);
     return out;
+}
+
+void shrink_into(const ImageView& src, const MutableView& out) {
+    // Area average with whole-pixel box bounds: close enough to exact
+    // coverage for analysis and previews, and free of aliasing.
+    const int sc = src.channels, dc = out.channels, ow = out.width, oh = out.height;
+    std::vector<int> bound(static_cast<size_t>(ow) + 1);
+    for (int i = 0; i <= ow; ++i) bound[static_cast<size_t>(i)] = static_cast<int>(static_cast<int64_t>(i) * src.width / ow);
+    parallel_blocks(oh, 16, [&](int r0, int r1) {
+        std::vector<uint32_t> acc(static_cast<size_t>(ow) * dc);
+        for (int oy = r0; oy < r1; ++oy) {
+            const int y0 = static_cast<int>(static_cast<int64_t>(oy) * src.height / oh);
+            const int y1 = std::max(y0 + 1, static_cast<int>(static_cast<int64_t>(oy + 1) * src.height / oh));
+            std::fill(acc.begin(), acc.end(), 0u);
+            for (int y = y0; y < y1; ++y) {
+                const uint8_t* r = src.row(y);
+                uint32_t* a = acc.data();
+                for (int ox = 0; ox < ow; ++ox, a += dc) {
+                    const int x0 = bound[static_cast<size_t>(ox)], x1 = std::max(x0 + 1, bound[static_cast<size_t>(ox) + 1]);
+                    const uint8_t* p = r + static_cast<size_t>(x0) * sc;
+                    if (dc == 1) {
+                        uint32_t t = 0;
+                        for (int x = x0; x < x1; ++x, p += sc) t += sc == 1 ? p[0] : static_cast<uint32_t>(luma(p));
+                        a[0] += t;
+                    } else {
+                        uint32_t t0 = 0, t1 = 0, t2 = 0;
+                        for (int x = x0; x < x1; ++x, p += sc) { t0 += p[0]; t1 += p[1]; t2 += p[2]; }
+                        a[0] += t0;
+                        a[1] += t1;
+                        a[2] += t2;
+                    }
+                }
+            }
+            uint8_t* d = out.row(oy);
+            const uint32_t* a = acc.data();
+            for (int ox = 0; ox < ow; ++ox) {
+                const uint32_t n = static_cast<uint32_t>((std::max(bound[static_cast<size_t>(ox)] + 1, bound[static_cast<size_t>(ox) + 1]) - bound[static_cast<size_t>(ox)]) * (y1 - y0));
+                for (int c = 0; c < dc; ++c) *d++ = static_cast<uint8_t>((*a++ + n / 2) / n);
+            }
+        }
+    }, 256);
 }
 
 Image resize(const Image& src, int out_w, int out_h) {
     if (out_w <= 0 || out_h <= 0 || src.empty()) return {};
     if (out_w == src.width && out_h == src.height) return src;
     Image out(out_w, out_h, src.channels);
-    const int ch = src.channels;
     if (out_w <= src.width && out_h <= src.height) {
-        // Area average with fractional coverage would be ideal; integer box
-        // bounds are close enough for analysis and previews.
-        std::vector<long long> acc(static_cast<size_t>(out_w) * ch);
-        std::vector<int> cnt(out_w);
-        for (int oy = 0; oy < out_h; ++oy) {
-            const int y0 = static_cast<int>(static_cast<long long>(oy) * src.height / out_h);
-            const int y1 = std::max(y0 + 1, static_cast<int>(static_cast<long long>(oy + 1) * src.height / out_h));
-            std::fill(acc.begin(), acc.end(), 0);
-            std::fill(cnt.begin(), cnt.end(), 0);
-            for (int y = y0; y < y1; ++y) {
-                const uint8_t* r = src.row(y);
-                for (int ox = 0; ox < out_w; ++ox) {
-                    const int x0 = static_cast<int>(static_cast<long long>(ox) * src.width / out_w);
-                    const int x1 = std::max(x0 + 1, static_cast<int>(static_cast<long long>(ox + 1) * src.width / out_w));
-                    for (int x = x0; x < x1; ++x)
-                        for (int c = 0; c < ch; ++c) acc[static_cast<size_t>(ox) * ch + c] += r[x * ch + c];
-                    cnt[ox] += x1 - x0;
-                }
-            }
-            uint8_t* d = out.row(oy);
-            for (int ox = 0; ox < out_w; ++ox)
-                for (int c = 0; c < ch; ++c) {
-                    const long long n = cnt[ox];
-                    d[ox * ch + c] = static_cast<uint8_t>((acc[static_cast<size_t>(ox) * ch + c] + n / 2) / n);
-                }
-        }
+        shrink_into(src, out);
         return out;
     }
     // Bilinear.
-    const float sx = static_cast<float>(src.width) / out_w;
-    const float sy = static_cast<float>(src.height) / out_h;
+    const int ch = src.channels;
+    const float sx = static_cast<float>(src.width) / static_cast<float>(out_w);
+    const float sy = static_cast<float>(src.height) / static_cast<float>(out_h);
     for (int oy = 0; oy < out_h; ++oy) {
-        const float fy = std::clamp((oy + 0.5f) * sy - 0.5f, 0.0f, static_cast<float>(src.height - 1));
+        const float fy = std::clamp((static_cast<float>(oy) + 0.5f) * sy - 0.5f, 0.0f, static_cast<float>(src.height - 1));
         const int y0 = static_cast<int>(fy), y1 = std::min(y0 + 1, src.height - 1);
-        const float wy = fy - y0;
+        const float wy = fy - static_cast<float>(y0);
         uint8_t* d = out.row(oy);
         for (int ox = 0; ox < out_w; ++ox) {
-            const float fx = std::clamp((ox + 0.5f) * sx - 0.5f, 0.0f, static_cast<float>(src.width - 1));
+            const float fx = std::clamp((static_cast<float>(ox) + 0.5f) * sx - 0.5f, 0.0f, static_cast<float>(src.width - 1));
             const int x0 = static_cast<int>(fx), x1 = std::min(x0 + 1, src.width - 1);
-            const float wx = fx - x0;
+            const float wx = fx - static_cast<float>(x0);
             for (int c = 0; c < ch; ++c) {
                 const float v = (src.at(x0, y0, c) * (1 - wx) + src.at(x1, y0, c) * wx) * (1 - wy) +
                                 (src.at(x0, y1, c) * (1 - wx) + src.at(x1, y1, c) * wx) * wy;
@@ -425,95 +602,96 @@ Image dilate(const Image& bin, int r) {
 
 Image adaptive_threshold(const Image& gray_in, int block, int c) {
     const Image gray = to_gray(gray_in);
-    const int w = gray.width, h = gray.height;
-    const int r = std::max(1, block / 2);
-    // Integral image with 32-bit rows is enough: 255 * 2^24 fits in 64 bits;
-    // use 64-bit for safety on very large pages.
-    std::vector<unsigned long long> integral(static_cast<size_t>(w + 1) * (h + 1), 0);
-    for (int y = 0; y < h; ++y) {
-        unsigned long long rowsum = 0;
-        const uint8_t* s = gray.row(y);
-        for (int x = 0; x < w; ++x) {
-            rowsum += s[x];
-            integral[static_cast<size_t>(y + 1) * (w + 1) + x + 1] =
-                integral[static_cast<size_t>(y) * (w + 1) + x + 1] + rowsum;
-        }
-    }
-    Image out(w, h, 1);
-    for (int y = 0; y < h; ++y) {
-        const int y0 = std::max(0, y - r), y1 = std::min(h, y + r + 1);
-        const uint8_t* s = gray.row(y);
-        uint8_t* d = out.row(y);
-        for (int x = 0; x < w; ++x) {
-            const int x0 = std::max(0, x - r), x1 = std::min(w, x + r + 1);
-            const unsigned long long sum = integral[static_cast<size_t>(y1) * (w + 1) + x1] -
-                                           integral[static_cast<size_t>(y0) * (w + 1) + x1] -
-                                           integral[static_cast<size_t>(y1) * (w + 1) + x0] +
-                                           integral[static_cast<size_t>(y0) * (w + 1) + x0];
-            const int area = (x1 - x0) * (y1 - y0);
-            const int mean = static_cast<int>(sum / static_cast<unsigned long long>(area));
-            d[x] = (s[x] < mean - c) ? 0 : 255;
-        }
-    }
+    Image out(gray.width, gray.height, 1);
+    threshold_into(gray, block, std::max(0, c), out);
     return out;
 }
 
 Image rotate90(const Image& src, int turns) {
     turns = ((turns % 4) + 4) % 4;
     if (turns == 0) return src;
-    const int w = src.width, h = src.height, ch = src.channels;
-    Image out = (turns == 2) ? Image(w, h, ch) : Image(h, w, ch);
-    for (int y = 0; y < h; ++y) {
-        const uint8_t* s = src.row(y);
-        for (int x = 0; x < w; ++x) {
-            int nx, ny;
-            if (turns == 1) { nx = h - 1 - y; ny = x; }
-            else if (turns == 2) { nx = w - 1 - x; ny = h - 1 - y; }
-            else { nx = y; ny = w - 1 - x; }
-            for (int c = 0; c < ch; ++c) out.at(nx, ny, c) = s[x * ch + c];
+    Image out = (turns == 2) ? Image(src.width, src.height, src.channels) : Image(src.height, src.width, src.channels);
+    rotate_into(src, turns, out);
+    return out;
+}
+
+void rotate_into(const ImageView& src, int turns, const MutableView& out) {
+    turns = ((turns % 4) + 4) % 4;
+    const int w = src.width, h = src.height, sc = src.channels, dc = out.channels;
+    // Square tiles keep both the reads and the writes in cache.
+    const int tile = 32;
+    parallel_blocks((h + tile - 1) / tile, 1, [&](int t0, int t1) {
+        for (int ty = t0; ty < t1; ++ty)
+            for (int tx = 0; tx < w; tx += tile) {
+                const int xe = std::min(w, tx + tile);
+                for (int y = ty * tile; y < std::min(h, (ty + 1) * tile); ++y) {
+                    const uint8_t* s = src.row(y) + static_cast<size_t>(tx) * sc;
+                    uint8_t* d;
+                    ptrdiff_t step;
+                    if (turns == 0) { d = out.row(y) + static_cast<size_t>(tx) * dc; step = dc; }
+                    else if (turns == 1) { d = out.row(tx) + static_cast<size_t>(h - 1 - y) * dc; step = static_cast<ptrdiff_t>(out.stride); }
+                    else if (turns == 2) { d = out.row(h - 1 - y) + static_cast<size_t>(w - 1 - tx) * dc; step = -static_cast<ptrdiff_t>(dc); }
+                    else { d = out.row(w - 1 - tx) + static_cast<size_t>(y) * dc; step = -static_cast<ptrdiff_t>(out.stride); }
+                    if (dc == 1)
+                        for (int x = tx; x < xe; ++x, s += sc, d += step) d[0] = s[0];
+                    else
+                        for (int x = tx; x < xe; ++x, s += sc, d += step) { d[0] = s[0]; d[1] = s[1]; d[2] = s[2]; }
+                }
+            }
+    }, 4);
+}
+
+bool filter_is_gray(Filter f) { return f == Filter::Grayscale || f == Filter::BlackWhite; }
+
+void filter_in_place(const MutableView& img, Filter f) {
+    if (img.empty()) return;
+    switch (f) {
+        case Filter::Original:
+            return;
+        case Filter::Grayscale:
+        case Filter::Lighten:
+            normalize_lighting(img);
+            return;
+        case Filter::Enhance: {
+            // A second pass removes what is left of steep shadows (the
+            // lighting map is coarse, so a fast fall-off leaves a grey band).
+            normalize_lighting(img);
+            normalize_lighting(img);
+            // Stretch so the darkest 1% maps to black and paper to white.
+            int lo, hi;
+            gray_percentiles(img, 0.01f, 0.60f, &lo, &hi);
+            // A page with little or no ink has no black in it: its darkest
+            // pixels are paper and must stay light.
+            hi = std::max(hi, 64);
+            lo = std::min(lo, hi * 5 / 8);
+            uint8_t lut[256];
+            for (int v = 0; v < 256; ++v) {
+                const float t = std::clamp(static_cast<float>(v - lo) / static_cast<float>(hi - lo), 0.0f, 1.0f);
+                // Slight S-curve for darker text.
+                lut[v] = clamp_u8i(static_cast<int>(255.0f * std::pow(t, 1.25f) + 0.5f));
+            }
+            tone_and_sharpen(img, lut);
+            return;
+        }
+        case Filter::BlackWhite: {
+            // Works on a gray copy: the neighbourhood mean needs the pixels
+            // that thresholding overwrites.
+            normalize_lighting(img);
+            Image g(img.width, img.height, 1);
+            gray_into(img, g);
+            const int block = std::max(15, (std::max(g.width, g.height) / 50) | 1);
+            threshold_into(g, block, 12, img);
+            despeckle(img);
+            return;
         }
     }
-    return out;
 }
 
 Image apply_filter(const Image& src, Filter f) {
     if (src.empty()) return src;
-    switch (f) {
-        case Filter::Original:
-            return src;
-        case Filter::Grayscale: {
-            Image g = normalize_lighting(to_gray(src));
-            return g;
-        }
-        case Filter::Lighten:
-            return normalize_lighting(src);
-        case Filter::Enhance: {
-            // A second pass removes what is left of steep shadows (the
-            // lighting map is coarse, so a fast fall-off leaves a grey band).
-            Image img = normalize_lighting(normalize_lighting(src));
-            // Stretch so the darkest 1% maps to black and paper to white.
-            const Image g = to_gray(img);
-            const int lo = percentile(g, 0, 0.01f);
-            const int hi = std::max(lo + 32, percentile(g, 0, 0.60f));
-            int lut[256];
-            for (int v = 0; v < 256; ++v) {
-                const float t = std::clamp((v - lo) / static_cast<float>(hi - lo), 0.0f, 1.0f);
-                // Slight S-curve for darker text.
-                lut[v] = static_cast<int>(255.0f * std::pow(t, 1.25f) + 0.5f);
-            }
-            for (uint8_t& v : img.data) v = clamp_u8i(lut[v]);
-            sharpen_text(img);
-            return img;
-        }
-        case Filter::BlackWhite: {
-            const Image g = normalize_lighting(to_gray(src));
-            const int block = std::max(15, (std::max(g.width, g.height) / 50) | 1);
-            Image bw = adaptive_threshold(g, block, 12);
-            despeckle(bw);
-            return bw;
-        }
-    }
-    return src;
+    Image out = filter_is_gray(f) ? to_gray(src) : src;
+    filter_in_place(out, f);
+    return out;
 }
 
 }  // namespace aq

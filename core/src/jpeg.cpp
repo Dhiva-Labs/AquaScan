@@ -9,6 +9,8 @@
 #include <cmath>
 #include <vector>
 
+#include "parallel.h"
+
 namespace aq {
 
 namespace {
@@ -17,6 +19,16 @@ constexpr int kZigzag[64] = {0,  1,  8,  16, 9,  2,  3,  10, 17, 24, 32, 25, 18,
                              12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6,  7,  14, 21, 28,
                              35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51,
                              58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63};
+
+// The same scan over a transposed block.
+struct ZigzagT {
+    int v[64];
+    constexpr ZigzagT() : v() {
+        for (int i = 0; i < 64; ++i) v[i] = (kZigzag[i] % 8) * 8 + kZigzag[i] / 8;
+    }
+    constexpr int operator[](int i) const { return v[i]; }
+};
+constexpr ZigzagT kZigzagT;
 
 // Annex K example quantization tables, natural (row-major) order.
 constexpr int kLumaQ[64] = {16, 11, 10, 16, 24,  40,  51,  61,  12, 12, 14, 19, 26,  58,  60,  55,
@@ -131,45 +143,46 @@ private:
     bool ok_ = true;
 };
 
-void fdct_1d(float* d, int stride) {
-    float* p0 = d;
-    float* p1 = d + stride;
-    float* p2 = d + 2 * stride;
-    float* p3 = d + 3 * stride;
-    float* p4 = d + 4 * stride;
-    float* p5 = d + 5 * stride;
-    float* p6 = d + 6 * stride;
-    float* p7 = d + 7 * stride;
-    const float tmp0 = *p0 + *p7, tmp7 = *p0 - *p7;
-    const float tmp1 = *p1 + *p6, tmp6 = *p1 - *p6;
-    const float tmp2 = *p2 + *p5, tmp5 = *p2 - *p5;
-    const float tmp3 = *p3 + *p4, tmp4 = *p3 - *p4;
+// One pass of the AAN transform over all eight columns at once; written as
+// plain loops over lanes so compilers turn it into SIMD code.
+void fdct_columns(float* d) {
+    for (int c = 0; c < 8; ++c) {
+        float *p0 = d + c, *p1 = p0 + 8, *p2 = p0 + 16, *p3 = p0 + 24, *p4 = p0 + 32, *p5 = p0 + 40, *p6 = p0 + 48, *p7 = p0 + 56;
+        const float tmp0 = *p0 + *p7, tmp7 = *p0 - *p7;
+        const float tmp1 = *p1 + *p6, tmp6 = *p1 - *p6;
+        const float tmp2 = *p2 + *p5, tmp5 = *p2 - *p5;
+        const float tmp3 = *p3 + *p4, tmp4 = *p3 - *p4;
 
-    float tmp10 = tmp0 + tmp3, tmp13 = tmp0 - tmp3;
-    float tmp11 = tmp1 + tmp2, tmp12 = tmp1 - tmp2;
-    *p0 = tmp10 + tmp11;
-    *p4 = tmp10 - tmp11;
-    const float z1 = (tmp12 + tmp13) * 0.707106781f;
-    *p2 = tmp13 + z1;
-    *p6 = tmp13 - z1;
+        const float tmp10 = tmp0 + tmp3, tmp13 = tmp0 - tmp3;
+        const float tmp11 = tmp1 + tmp2, tmp12 = tmp1 - tmp2;
+        const float z1 = (tmp12 + tmp13) * 0.707106781f;
 
-    tmp10 = tmp4 + tmp5;
-    tmp11 = tmp5 + tmp6;
-    tmp12 = tmp6 + tmp7;
-    const float z5 = (tmp10 - tmp12) * 0.382683433f;
-    const float z2 = 0.541196100f * tmp10 + z5;
-    const float z4 = 1.306562965f * tmp12 + z5;
-    const float z3 = tmp11 * 0.707106781f;
-    const float z11 = tmp7 + z3, z13 = tmp7 - z3;
-    *p5 = z13 + z2;
-    *p3 = z13 - z2;
-    *p1 = z11 + z4;
-    *p7 = z11 - z4;
+        const float t10 = tmp4 + tmp5, t11 = tmp5 + tmp6, t12 = tmp6 + tmp7;
+        const float z5 = (t10 - t12) * 0.382683433f;
+        const float z2 = 0.541196100f * t10 + z5;
+        const float z4 = 1.306562965f * t12 + z5;
+        const float z3 = t11 * 0.707106781f;
+        const float z11 = tmp7 + z3, z13 = tmp7 - z3;
+
+        *p0 = tmp10 + tmp11;
+        *p4 = tmp10 - tmp11;
+        *p2 = tmp13 + z1;
+        *p6 = tmp13 - z1;
+        *p5 = z13 + z2;
+        *p3 = z13 - z2;
+        *p1 = z11 + z4;
+        *p7 = z11 - z4;
+    }
+}
+
+void transpose(const float* a, float* b) {
+    for (int y = 0; y < 8; ++y)
+        for (int x = 0; x < 8; ++x) b[x * 8 + y] = a[y * 8 + x];
 }
 
 struct Quantizer {
     int table[64];   // natural order, written to DQT in zigzag order
-    float scale[64]; // natural order: 1 / (q * aan_row * aan_col * 8)
+    float scale_t[64]; // transposed order: 1 / (q * aan_row * aan_col * 8)
 
     void build(const int* base, int quality) {
         quality = std::clamp(quality, 1, 100);
@@ -178,27 +191,35 @@ struct Quantizer {
                                      1.0f, 0.785694958f, 0.541196100f, 0.275899379f};
         for (int i = 0; i < 64; ++i) {
             table[i] = std::clamp((base[i] * s + 50) / 100, 1, 255);
-            scale[i] = 1.0f / (static_cast<float>(table[i]) * aan[i / 8] * aan[i % 8] * 8.0f);
+            scale_t[(i % 8) * 8 + i / 8] = 1.0f / (static_cast<float>(table[i]) * aan[i / 8] * aan[i % 8] * 8.0f);
         }
     }
 };
 
-int bit_size(int v) {
-    v = v < 0 ? -v : v;
+inline int bit_size(int v) {
+    unsigned u = static_cast<unsigned>(v < 0 ? -v : v);
+#if defined(__GNUC__) || defined(__clang__)
+    return u ? 32 - __builtin_clz(u) : 0;
+#else
     int n = 0;
-    while (v) { ++n; v >>= 1; }
+    while (u) { ++n; u >>= 1; }
     return n;
+#endif
 }
 
 void encode_block(BitWriter& bw, float* blk, const Quantizer& q, int* prev_dc, const HuffTable& dc,
                   const HuffTable& ac) {
-    for (int r = 0; r < 8; ++r) fdct_1d(blk + r * 8, 1);
-    for (int c = 0; c < 8; ++c) fdct_1d(blk + c, 8);
-    int coef[64];
+    float tr[64];
+    fdct_columns(blk);
+    transpose(blk, tr);
+    fdct_columns(tr);  // rows of the block; the result stays transposed
+    int natural[64];
     for (int i = 0; i < 64; ++i) {
-        const int n = kZigzag[i];
-        coef[i] = static_cast<int>(std::lround(blk[n] * q.scale[n]));
+        const float v = tr[i] * q.scale_t[i];
+        natural[i] = static_cast<int>(v + (v < 0 ? -0.5f : 0.5f));
     }
+    int coef[64];
+    for (int i = 0; i < 64; ++i) coef[i] = natural[kZigzagT[i]];
     const int diff = coef[0] - *prev_dc;
     *prev_dc = coef[0];
     const int dsz = bit_size(diff);
@@ -236,12 +257,88 @@ void write_dht(BitWriter& bw, int cls_id, const HuffTable& t) {
     bw.bytes(t.values.data(), t.values.size());
 }
 
+// Pixel rows of one block row, with the last row and column repeated past the
+// edge of the image.
+struct BlockRows {
+    const uint8_t* row[16];
+    BlockRows(const ImageView& img, int y, int n) {
+        for (int i = 0; i < n; ++i) row[i] = img.row(std::min(y + i, img.height - 1));
+    }
+};
+
+void encode_gray_rows(BitWriter& bw, const ImageView& img, int y0, int y1, const Quantizer& ql, const HuffTable& dcl,
+                      const HuffTable& acl) {
+    const int w = img.width;
+    int dc_y = 0;
+    float blk[64];
+    for (int by = y0; by < y1; by += 8) {
+        const BlockRows r(img, by, 8);
+        for (int bx = 0; bx < w; bx += 8) {
+            for (int y = 0; y < 8; ++y) {
+                const uint8_t* p = r.row[y];
+                if (bx + 8 <= w)
+                    for (int x = 0; x < 8; ++x) blk[y * 8 + x] = static_cast<float>(p[bx + x]) - 128.0f;
+                else
+                    for (int x = 0; x < 8; ++x) blk[y * 8 + x] = static_cast<float>(p[std::min(bx + x, w - 1)]) - 128.0f;
+            }
+            encode_block(bw, blk, ql, &dc_y, dcl, acl);
+        }
+    }
+}
+
+void encode_color_rows(BitWriter& bw, const ImageView& img, int y0, int y1, const Quantizer& ql, const Quantizer& qc,
+                       const HuffTable& dcl, const HuffTable& acl, const HuffTable& dcc, const HuffTable& acc) {
+    const int w = img.width, ch = img.channels;
+    int dc_y = 0, dc_cb = 0, dc_cr = 0;
+    float luma[256], cb[64], cr[64], blk[64];
+    float r[16], g[16], b[16], sb[8] = {}, sr[8] = {};
+    for (int my = y0; my < y1; my += 16) {
+        const BlockRows rows(img, my, 16);
+        for (int mx = 0; mx < w; mx += 16) {
+            for (int y = 0; y < 16; ++y) {
+                const uint8_t* p = rows.row[y];
+                if (mx + 16 <= w) {
+                    p += static_cast<size_t>(mx) * ch;
+                    for (int x = 0; x < 16; ++x) { r[x] = p[x * ch]; g[x] = p[x * ch + 1]; b[x] = p[x * ch + 2]; }
+                } else {
+                    for (int x = 0; x < 16; ++x) {
+                        const uint8_t* q = p + static_cast<size_t>(std::min(mx + x, w - 1)) * ch;
+                        r[x] = q[0]; g[x] = q[1]; b[x] = q[2];
+                    }
+                }
+                for (int x = 0; x < 16; ++x) luma[y * 16 + x] = 0.299f * r[x] + 0.587f * g[x] + 0.114f * b[x] - 128.0f;
+                // Chroma, averaged over 2x2 pixels.
+                if ((y & 1) == 0)
+                    for (int x = 0; x < 8; ++x) sb[x] = sr[x] = 0;
+                for (int x = 0; x < 8; ++x) {
+                    const float rr = r[2 * x] + r[2 * x + 1], gg = g[2 * x] + g[2 * x + 1], bb = b[2 * x] + b[2 * x + 1];
+                    sb[x] += -0.168736f * rr - 0.331264f * gg + 0.5f * bb;
+                    sr[x] += 0.5f * rr - 0.418688f * gg - 0.081312f * bb;
+                }
+                if (y & 1)
+                    for (int x = 0; x < 8; ++x) {
+                        cb[(y >> 1) * 8 + x] = sb[x] * 0.25f;
+                        cr[(y >> 1) * 8 + x] = sr[x] * 0.25f;
+                    }
+            }
+            for (int sub = 0; sub < 4; ++sub) {
+                const float* src = &luma[(sub >> 1) * 128 + (sub & 1) * 8];
+                for (int y = 0; y < 8; ++y)
+                    for (int x = 0; x < 8; ++x) blk[y * 8 + x] = src[y * 16 + x];
+                encode_block(bw, blk, ql, &dc_y, dcl, acl);
+            }
+            encode_block(bw, cb, qc, &dc_cb, dcc, acc);
+            encode_block(bw, cr, qc, &dc_cr, dcc, acc);
+        }
+    }
+}
+
 }  // namespace
 
-bool encode_jpeg(const Image& img, int quality, const ByteSink& sink) {
+bool encode_jpeg(const ImageView& img, int quality, const ByteSink& sink) {
     if (img.empty() || (img.channels != 1 && img.channels != 3) || img.width > 65535 || img.height > 65535)
         return false;
-    const bool color = img.channels == 3;
+    const bool color = img.channels != 1;
 
     Quantizer ql, qc;
     ql.build(kLumaQ, quality);
@@ -290,6 +387,19 @@ bool encode_jpeg(const Image& img, int quality, const ByteSink& sink) {
         write_dht(bw, 0x11, acc);
     }
 
+    // The page is coded in independent bands, separated by restart markers, so
+    // several cores can work on it. A band is a few rows of blocks.
+    const int w = img.width, h = img.height;
+    const int mcu = color ? 16 : 8;
+    const int mcu_cols = (w + mcu - 1) / mcu, mcu_rows = (h + mcu - 1) / mcu;
+    const int band = std::min(color ? 8 : 16, std::max(1, 65535 / mcu_cols));
+    const int bands = (mcu_rows + band - 1) / band;
+    if (bands > 1) {  // DRI
+        bw.byte(0xFF); bw.byte(0xDD);
+        bw.u16(4);
+        bw.u16(mcu_cols * band);
+    }
+
     // SOS
     bw.byte(0xFF); bw.byte(0xDA);
     bw.u16(6 + 2 * ncomp);
@@ -303,55 +413,40 @@ bool encode_jpeg(const Image& img, int quality, const ByteSink& sink) {
     }
     bw.byte(0); bw.byte(63); bw.byte(0);
 
-    const int w = img.width, h = img.height;
-    auto px = [&](int x, int y, int c) {
-        return img.at(std::min(x, w - 1), std::min(y, h - 1), c);
-    };
-    float blk[64];
-    int dc_y = 0, dc_cb = 0, dc_cr = 0;
+    if (!bw.finish()) return false;
 
-    if (!color) {
-        for (int by = 0; by < h && bw.ok(); by += 8)
-            for (int bx = 0; bx < w; bx += 8) {
-                for (int y = 0; y < 8; ++y)
-                    for (int x = 0; x < 8; ++x) blk[y * 8 + x] = static_cast<float>(px(bx + x, by + y, 0)) - 128.0f;
-                encode_block(bw, blk, ql, &dc_y, dcl, acl);
+    const auto encode_band = [&](int index, std::vector<uint8_t>* out) {
+        const ByteSink collect = [out](const uint8_t* d, size_t n) {
+            out->insert(out->end(), d, d + n);
+            return true;
+        };
+        BitWriter bits(collect);
+        const int y0 = index * band * mcu, y1 = std::min(h, y0 + band * mcu);
+        if (color) encode_color_rows(bits, img, y0, y1, ql, qc, dcl, acl, dcc, acc);
+        else encode_gray_rows(bits, img, y0, y1, ql, dcl, acl);
+        bits.pad();
+        if (index + 1 < bands) {
+            bits.byte(0xFF);
+            bits.byte(static_cast<uint8_t>(0xD0 + index % 8));  // RSTn
+        }
+        bits.finish();
+    };
+    // A group of bands at a time keeps the working memory small.
+    const int group = std::max(1, worker_threads() * 2);
+    std::vector<std::vector<uint8_t>> part(static_cast<size_t>(std::min(group, bands)));
+    for (int g = 0; g < bands; g += group) {
+        const int n = std::min(group, bands - g);
+        parallel_blocks(n, 1, [&](int a, int b) {
+            for (int i = a; i < b; ++i) {
+                part[static_cast<size_t>(i)].clear();
+                encode_band(g + i, &part[static_cast<size_t>(i)]);
             }
-    } else {
-        float cb[64], cr[64];
-        for (int my = 0; my < h && bw.ok(); my += 16)
-            for (int mx = 0; mx < w; mx += 16) {
-                // Four luma blocks.
-                for (int sub = 0; sub < 4; ++sub) {
-                    const int ox = mx + (sub & 1) * 8, oy = my + (sub >> 1) * 8;
-                    for (int y = 0; y < 8; ++y)
-                        for (int x = 0; x < 8; ++x) {
-                            const float r = px(ox + x, oy + y, 0), g = px(ox + x, oy + y, 1), b = px(ox + x, oy + y, 2);
-                            blk[y * 8 + x] = 0.299f * r + 0.587f * g + 0.114f * b - 128.0f;
-                        }
-                    encode_block(bw, blk, ql, &dc_y, dcl, acl);
-                }
-                // Chroma, averaged over 2x2 pixels.
-                for (int y = 0; y < 8; ++y)
-                    for (int x = 0; x < 8; ++x) {
-                        float sb = 0, sr = 0;
-                        for (int dy = 0; dy < 2; ++dy)
-                            for (int dx = 0; dx < 2; ++dx) {
-                                const int xx = mx + 2 * x + dx, yy = my + 2 * y + dy;
-                                const float r = px(xx, yy, 0), g = px(xx, yy, 1), b = px(xx, yy, 2);
-                                sb += -0.168736f * r - 0.331264f * g + 0.5f * b;
-                                sr += 0.5f * r - 0.418688f * g - 0.081312f * b;
-                            }
-                        cb[y * 8 + x] = sb / 4;
-                        cr[y * 8 + x] = sr / 4;
-                    }
-                encode_block(bw, cb, qc, &dc_cb, dcc, acc);
-                encode_block(bw, cr, qc, &dc_cr, dcc, acc);
-            }
+        }, 2);
+        for (int i = 0; i < n; ++i)
+            if (!sink(part[static_cast<size_t>(i)].data(), part[static_cast<size_t>(i)].size())) return false;
     }
-    bw.pad();
-    bw.byte(0xFF); bw.byte(0xD9);  // EOI
-    return bw.finish();
+    const uint8_t eoi[2] = {0xFF, 0xD9};
+    return sink(eoi, 2);
 }
 
 }  // namespace aq

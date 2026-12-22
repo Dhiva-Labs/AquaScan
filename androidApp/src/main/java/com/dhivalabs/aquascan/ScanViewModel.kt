@@ -3,6 +3,8 @@ package com.dhivalabs.aquascan
 
 import android.app.ActivityManager
 import android.app.Application
+import android.content.ComponentCallbacks2
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.pdf.PdfRenderer
@@ -25,7 +27,6 @@ import com.dhivalabs.aquascan.core.ScanDocument
 import com.dhivalabs.aquascan.core.ScanImage
 import com.dhivalabs.aquascan.core.ScanFilter
 import com.dhivalabs.aquascan.core.exportPages
-import com.dhivalabs.aquascan.core.render
 import com.dhivalabs.aquascan.core.ocr.OcrLanguage
 import com.dhivalabs.aquascan.cloud.CloudSync
 import com.dhivalabs.aquascan.cloud.createCloudSync
@@ -47,6 +48,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import kotlin.math.min
 
 sealed interface Screen {
     data object Library : Screen
@@ -68,10 +70,18 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
     /** Upload to the user's own cloud; null in the offline build. */
     val cloud: CloudSync? = createCloudSync(app)
 
-    /** Low-memory phones get smaller working images. */
+    /**
+     * Largest photo that is worked on at full size. Phone photos are 12 to 13
+     * million pixels, often 4096 x 3072; anything above the limit is halved.
+     * The app's own memory holds the photo and the finished page at 3 bytes
+     * per pixel each, so the limit also follows the memory the phone allows.
+     */
     private val maxPixels: Long = run {
         val am = app.getSystemService(ActivityManager::class.java)
-        if (am.isLowRamDevice || am.memoryClass < 256) 8_000_000L else 12_000_000L
+        val total = ActivityManager.MemoryInfo().also(am::getMemoryInfo).totalMem
+        Images.saveMemory = am.isLowRamDevice || total < 4_500_000_000L
+        val wanted = if (am.isLowRamDevice) 8_000_000L else if (Images.saveMemory) 13_000_000L else 17_000_000L
+        min(wanted, Runtime.getRuntime().maxMemory() / 12)
     }
 
     var screen by mutableStateOf<Screen>(Screen.Library)
@@ -290,13 +300,19 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
      * page from the start rather than an undoable step. Pages keep capture order.
      */
     fun addOriginal(file: File) {
+        val scan = document
         viewModelScope.launch {
             addLock.withLock {
                 val edit = withContext(Dispatchers.Default) { runCatching { autoEdit(file) }.getOrNull() }
                     ?: PageEdit(filter = settings.defaultFilter)
-                mutate { add(Page(UUID.randomUUID().toString(), file.name, edit)) }
-                photos += file.name
-                storage.settled(file)
+                // The scan was saved or discarded in the meantime: the photo belongs to no page.
+                if (document !== scan) {
+                    storage.dropOriginal(file)
+                } else {
+                    mutate { add(Page(UUID.randomUUID().toString(), file.name, edit)) }
+                    photos += file.name
+                    storage.settled(file)
+                }
             }
         }
     }
@@ -323,7 +339,23 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
         return PageEdit(crop = crop, rotation = turns, filter = filter)
     }
 
+    /** Gives memory back while the app is in the background; pictures are redrawn when needed. */
+    private val memory = object : ComponentCallbacks2 {
+        override fun onTrimMemory(level: Int) {
+            if (level < ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) return
+            bases.evictAll()
+            previews.evictAll()
+            if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) thumbs.evictAll()
+        }
+
+        @Deprecated("Deprecated in Java")
+        override fun onLowMemory() = onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
+
+        override fun onConfigurationChanged(newConfig: Configuration) = Unit
+    }.also(app::registerComponentCallbacks)
+
     override fun onCleared() {
+        getApplication<Application>().unregisterComponentCallbacks(memory)
         ocr.releaseOrientation()
         super.onCleared()
     }
@@ -404,7 +436,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
 
     // Decoded, upright small originals by source: a filter or rotation change
     // re-runs only the cheap native steps, not the JPEG decode.
-    private val bases = object : LruCache<String, ScanImage>(40 * 1024 * 1024) {
+    private val bases = object : LruCache<String, ScanImage>(min(40L * 1024 * 1024, Runtime.getRuntime().maxMemory() / 8).toInt()) {
         override fun sizeOf(key: String, value: ScanImage) = value.pixels.size
     }
 
@@ -469,6 +501,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
         if (pages.isEmpty() || ocrLanguages.isEmpty()) return
         val app = getApplication<Application>()
         val lang = ocrLanguage
+        bases.evictAll()  // room for full-size pages
         viewModelScope.launch {
             busyMessage = app.getString(R.string.reading_text, 0, pages.size)
             val result = withContext(Dispatchers.Default) {
@@ -507,6 +540,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
         val doc = document
         if (doc.size == 0) return
         doc.rename(title)
+        bases.evictAll()  // room for full-size pages
         viewModelScope.launch {
             val app = getApplication<Application>()
             val result = withContext(Dispatchers.Default) {

@@ -29,6 +29,18 @@ class Vault(private val keys: KeySource, private val scratch: File) {
 
     fun input(file: File): InputStream = SourceInputStream(open(file))
 
+    /** The whole file, held in memory only once. */
+    fun read(file: File): ByteArray = open(file).use { source ->
+        val all = ByteArray(Math.toIntExact(source.size))
+        var at = 0
+        while (at < all.size) {
+            val n = source.read(at.toLong(), all, at, all.size - at)
+            if (n < 0) throw DamagedFileException()
+            at += n
+        }
+        all
+    }
+
     /** Writes a new [file]. After an error, delete it: closing the stream makes even a partial file readable. */
     fun output(file: File): OutputStream {
         val out = FileOutputStream(file)
