@@ -11,28 +11,31 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
         with:
           distribution: temurin
           java-version: "21"
-      - uses: gradle/actions/setup-gradle@v4
-      # OCR models: official PaddleOCR releases, converted to ONNX. Cached by
-      # the script's hash, so they are fetched again only when it changes.
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4.4.3
+      # OCR models: official PaddleOCR releases at fixed revisions, checked
+      # against SHA-256 sums and converted to ONNX. Cached by the hash of the
+      # script and its packages, so they are fetched again only on a change.
       - name: Cache OCR models
         id: ocr-cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: androidApp/src/main/assets/ocr
-          key: ocr-models-${{ hashFiles('scripts/fetch-ocr-models.py') }}
-      - uses: actions/setup-python@v5
+          key: ocr-models-${{ hashFiles('scripts/fetch-ocr-models.py', 'scripts/ocr-requirements.txt') }}
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         if: steps.ocr-cache.outputs.cache-hit != 'true'
         with:
           python-version: "3.11"
       - name: Fetch OCR models
         if: steps.ocr-cache.outputs.cache-hit != 'true'
         run: |
-          pip install "paddlepaddle>=3.0,<4" "paddle2onnx==2.1.0" huggingface_hub pyyaml
+          pip install --require-hashes --only-binary :all: -r scripts/ocr-requirements.txt
           python scripts/fetch-ocr-models.py
       - name: OCR models in this build
         run: cat androidApp/src/main/assets/ocr/MODELS.txt && ls -la androidApp/src/main/assets/ocr
@@ -45,7 +48,7 @@ jobs:
         run: |
           grep -ho -E '(orient bgr=[a-z]+ turned=[0-9]+ class=[0-9] p=[0-9.]+|SKIP [a-z]+[^<]*|[a-z]+ character error rate: [0-9.]+|[a-z]+ OCR in [0-9]+ ms)' \
             shared/build/test-results/desktopTest/*.xml | while read -r line; do echo "::notice title=OCR::$line"; done
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: shared-test-output
@@ -69,23 +72,23 @@ jobs:
           echo "Cloud build: $MANIFEST"
           grep -o 'uses-permission[^>]*' "$MANIFEST"
           grep -q 'android.permission.INTERNET' "$MANIFEST"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: aquascan-debug-apk
           path: androidApp/build/outputs/apk/offline/debug/*.apk
           if-no-files-found: error
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: aquascan-cloud-debug-apk
           path: androidApp/build/outputs/apk/cloud/debug/*.apk
           if-no-files-found: error
       # Optimised test builds (R8, not debuggable): what testers should install.
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: aquascan-beta-apk
           path: androidApp/build/outputs/apk/offline/beta/*.apk
           if-no-files-found: error
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: aquascan-cloud-beta-apk
           path: androidApp/build/outputs/apk/cloud/beta/*.apk
@@ -96,20 +99,22 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: aquascan-debug-apk
           path: apk
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: aquascan-cloud-debug-apk
           path: apk-cloud
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: aquascan-beta-apk
           path: apk-beta
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: aquascan-cloud-beta-apk
           path: apk-cloud-beta
@@ -118,14 +123,14 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      - uses: reactivecircus/android-emulator-runner@v2
+      - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
           api-level: 34
           arch: x86_64
           target: google_apis
           disable-animations: true
           script: bash scripts/smoke-test.sh apk && bash scripts/smoke-test.sh apk-cloud && bash scripts/smoke-test.sh apk-beta com.dhivalabs.aquascan.beta && bash scripts/smoke-test.sh apk-cloud-beta com.dhivalabs.aquascan.beta
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: smoke-test-screens
