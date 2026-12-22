@@ -69,7 +69,7 @@ class NativeScanEngine : ScanEngine {
     }
 
     override fun render(original: ScanImage, edit: PageEdit): ScanImage {
-        if (edit == PageEdit()) return original
+        if (edit.crop == null && edit.rotation == 0 && edit.filter == ScanFilter.ORIGINAL) return original
         val quad = edit.crop?.toPixels(original.width, original.height)?.toArray()
         val size = IntArray(3)
         val rc = NativeScan.renderSize(

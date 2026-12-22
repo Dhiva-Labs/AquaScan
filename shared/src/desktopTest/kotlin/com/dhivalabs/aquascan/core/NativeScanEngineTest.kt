@@ -8,6 +8,7 @@ import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
+import kotlin.test.assertNotSame
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
@@ -128,14 +129,15 @@ class NativeScanEngineTest {
             assertEquals(if (filter == ScanFilter.GRAYSCALE || filter == ScanFilter.BLACK_WHITE) 1 else 3, page.channels)
             assertEquals(page.width * page.height * page.channels, page.pixels.size)
         }
-        val turned = engine.render(photo(), PageEdit(rotation = 2))
+        val turned = engine.render(photo(), PageEdit(rotation = 2, filter = ScanFilter.ORIGINAL))
         assertContentEquals(engine.rotate(photo(), 2).pixels, turned.pixels)
     }
 
     @Test
     fun pageWithoutEditsIsNotCopied() {
         val img = photo()
-        assertSame(img, engine.render(img, PageEdit()))
+        assertSame(img, engine.render(img, PageEdit(filter = ScanFilter.ORIGINAL)))
+        assertNotSame(img, engine.render(img, PageEdit()))  // the default look is Enhance
     }
 
     @Test
