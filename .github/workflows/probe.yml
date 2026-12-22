@@ -1,0 +1,40 @@
+# Temporary: resolves exact versions for pinning. Removed before merging.
+name: probe
+on:
+  push:
+    branches: [claude/project-thread-2zvubm]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Action commits
+        run: |
+          while read -r repo tag; do
+            sha=$(git ls-remote "https://github.com/$repo" "refs/tags/$tag" "refs/tags/$tag^{}" | tail -1 | cut -f1)
+            exact=$(git ls-remote --tags "https://github.com/$repo" | grep "^$sha" | sed 's#.*refs/tags/##; s/\^{}//' | sort -u | tr '\n' ' ')
+            echo "::notice title=action::$repo $tag $sha ($exact)"
+          done <<'L'
+          actions/checkout v4
+          actions/setup-java v5
+          gradle/actions v4
+          actions/cache v4
+          actions/setup-python v5
+          actions/upload-artifact v4
+          actions/download-artifact v4
+          reactivecircus/android-emulator-runner v2
+          L
+      - name: Gradle
+        run: echo "::notice title=gradle::$(curl -sL https://services.gradle.org/distributions/gradle-9.9.4-bin.zip.sha256) jar $(curl -sL https://services.gradle.org/distributions/gradle-9.9.4-wrapper.jar.sha256)"
+      - name: Models
+        run: |
+          for m in PP-OCRv5_mobile_det PP-LCNet_x1_0_doc_ori en_PP-OCRv5_mobile_rec ta_PP-OCRv5_mobile_rec devanagari_PP-OCRv5_mobile_rec; do
+            rev=$(curl -s "https://huggingface.co/api/models/PaddlePaddle/$m" | jq -r '.sha + " " + .lastModified')
+            sums=""
+            for f in inference.json inference.pdiparams inference.yml; do
+              s=$(curl -sL --fail "https://huggingface.co/PaddlePaddle/$m/resolve/${rev%% *}/$f" | sha256sum | cut -c1-64)
+              sums="$sums $f=$s"
+            done
+            echo "::notice title=model::$m $rev$sums"
+          done
