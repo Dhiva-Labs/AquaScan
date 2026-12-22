@@ -58,7 +58,7 @@ class TextReader(
     val minConfidence: Float = 0.5f,
 ) {
     fun read(page: ScanImage, onProgress: (done: Int, total: Int) -> Unit = { _, _ -> }): PageText {
-        val quads = detector.detect(page)
+        val quads = detector.detect(page, engine::shrink)
         val lines = ArrayList<TextLine>(quads.size)
         quads.forEachIndexed { i, quad ->
             val clipped = quad.clampTo(page.width, page.height)
