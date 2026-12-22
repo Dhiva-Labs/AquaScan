@@ -47,6 +47,16 @@ else()
   target_compile_options(aquascan PRIVATE -Wall -Wextra -Wpedantic -Wshadow)
 endif()
 
+# Exploit hardening, on every platform that has it. The NDK turns most of it on
+# already; spelled out here so a toolchain change cannot drop it silently
+# (scripts/check-apk.py checks the result in the APK).
+if(NOT MSVC AND NOT AQ_SANITIZE)
+  target_compile_options(aquascan PUBLIC -fstack-protector-strong)
+endif()
+if(ANDROID OR (UNIX AND NOT APPLE))
+  target_link_options(aquascan PUBLIC -Wl,-z,relro -Wl,-z,now -Wl,-z,noexecstack)
+endif()
+
 if(AQ_SANITIZE AND NOT MSVC)
   add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
   add_link_options(-fsanitize=address,undefined)

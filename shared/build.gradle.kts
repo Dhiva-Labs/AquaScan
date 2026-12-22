@@ -49,6 +49,7 @@ val buildNativeCore by tasks.registering(Exec::class) {
 
 tasks.named<Test>("desktopTest") {
     dependsOn(buildNativeCore)
+    environment("ORT_DISABLE_TELEMETRY", "1")
     systemProperty("java.library.path", nativeDir.asFile.path)
     System.getenv("AQ_OCR_MODELS")?.let { systemProperty("aquascan.ocrModels", it) }
     systemProperty("aquascan.testOutput", layout.buildDirectory.dir("test-output").get().asFile.path)
