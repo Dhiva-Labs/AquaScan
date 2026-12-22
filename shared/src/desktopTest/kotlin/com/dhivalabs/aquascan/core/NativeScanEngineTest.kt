@@ -124,7 +124,7 @@ class NativeScanEngineTest {
         for (filter in ScanFilter.entries) {
             val edit = PageEdit(crop = truth.toRelative(1600, 1200), rotation = 3, filter = filter)
             val page = engine.render(photo, edit)
-            assertTrue(page.width > page.height, "three turns make the page landscape: $page")
+            assertTrue(page.height > page.width, "this page is wider than high, so three turns make it upright: $page")
             assertEquals(if (filter == ScanFilter.GRAYSCALE || filter == ScanFilter.BLACK_WHITE) 1 else 3, page.channels)
             assertEquals(page.width * page.height * page.channels, page.pixels.size)
         }
