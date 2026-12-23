@@ -57,6 +57,28 @@ def screen() -> str:
     return ""
 
 
+def what_the_app_does() -> None:
+    """For the log of a failed run: what the app reported, and where its threads are."""
+    pid = adb("shell", f"pidof {PKG}", ok=False).decode().strip()
+    print(f"--- log of the app (process {pid or 'gone'})")
+    lines = adb("logcat", "-d", ok=False).decode(errors="replace").splitlines()
+    camera = re.compile(r"CameraX|ImageCapture|TakePicture|CapturePipeline|CXCP|Camera3|CameraService|CameraProvider|Toast|ANR in|EmulatedCamera", re.I)
+    chatter = re.compile(r"EGL_emulation|DeferrableSurface|SupportedOutputSizes|applyFeaturesToConfig|updateState|State3AControl|CameraQuirks")
+    lines = [x[:200] for x in lines if not chatter.search(x) and (pid and re.search(rf"\b{pid}\b", x) or camera.search(x))]
+    print("\n".join(lines[-260:]))
+    print(adb("logcat", "-b", "crash", "-d", ok=False).decode(errors="replace")[-3000:])
+    print(app("ls -l files/originals files/scratch cache", ok=False).decode(errors="replace"))
+    if pid:
+        adb("root", ok=False)
+        adb("wait-for-device")
+        time.sleep(2)
+        for part in adb("shell", f"debuggerd -b {pid}", ok=False).decode(errors="replace").split("\n\n"):
+            calls = [x.strip()[:160] for x in part.splitlines() if re.search(r"onnxruntime|aquascan|androidx", x)]
+            if calls:
+                print("\n".join([part.splitlines()[0], *calls[:12]]))
+        print(adb("shell", f"top -H -b -n 1 -p {pid} | head -16", ok=False).decode(errors="replace"))
+
+
 def tap(label: str, wait: float = 30) -> None:
     end = time.time() + wait
     while True:
@@ -68,6 +90,7 @@ def tap(label: str, wait: float = 30) -> None:
             adb("shell", f"input tap {(x0 + x1) // 2} {(y0 + y1) // 2}")
             return
         if time.time() > end:
+            what_the_app_does()
             labels = sorted(set(re.findall(r'(?:text|content-desc)="([^"]+)"', xml)))
             sys.exit(f'"{label}" is not on the screen. There is: {labels}')
         time.sleep(1)
@@ -80,6 +103,12 @@ def until(condition, seconds: float) -> bool:
             return True
         time.sleep(1)
     return False
+
+
+def camera_is_open() -> bool:
+    """True once the system lists the app as a user of the camera."""
+    state = adb("shell", "dumpsys media.camera", ok=False).decode(errors="replace")
+    return PKG in state.partition("Active Camera Clients")[2].partition("Allowed user IDs")[0]
 
 
 def two_page_pdf() -> bytes:
@@ -149,7 +178,17 @@ def main() -> None:
     keys = [f for f in files("files/vault") if f.endswith(".key")]
     check("there is one library key", len(keys) == 1, files("files/vault"))
 
+    ready = until(lambda: b"page finder ready" in adb("logcat", "-d", "-s", "AquaScan"), 30)
+    check("the page finder starts", ready)
+    print(adb("logcat", "-d", "-s", "AquaScan").decode(errors="replace"))
+    for tag in ("ImageCapture", "TakePictureManager", "CapturePipeline", "CameraX", "CXCP"):
+        adb("shell", f"setprop log.tag.{tag} DEBUG")
+    if not ready:
+        what_the_app_does()
+
     tap("Scan")
+    # The button is there before the camera is, and a photo taken that early fails.
+    check("the camera opens", until(camera_is_open, 40))
     tap("Capture", 40)
     tap("Done (1)", 60)
     until(lambda: files("files/originals"), 10)

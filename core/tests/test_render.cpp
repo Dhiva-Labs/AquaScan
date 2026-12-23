@@ -1,7 +1,10 @@
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <limits>
+#include <new>
 #include <vector>
 
 #include "aquascan/render.h"
@@ -176,16 +179,14 @@ TEST(render_api_rejects_bad_input) {
     const float nan = std::numeric_limits<float>::quiet_NaN();
     float good[8] = {4, 4, 60, 4, 60, 44, 4, 44};
     float bad_nan[8] = {4, 4, 60, 4, nan, 44, 4, 44};
-    float line[8] = {0, 0, 10, 10, 20, 20, 30, 30};
-    float crossed[8] = {4, 4, 60, 44, 60, 4, 4, 44};
     float far[8] = {4, 4, 1e30f, 4, 60, 44, 4, 44};
-    aq_page_spec s{good, 0, AQ_FILTER_ORIGINAL, 0};
+    aq_page_spec s{good, 0, AQ_FILTER_ORIGINAL, 0, nullptr};
     CHECK(aq_render_size(64, 48, 3, &s, size) == AQ_OK);
     CHECK(aq_render_page(view(img), &s, dst.data(), dst.size()) == AQ_OK);
     CHECK(aq_render_page(view(img), &s, dst.data(), 100) == AQ_ERR_ARG);
     CHECK(aq_render_page(view(img), nullptr, dst.data(), dst.size()) == AQ_ERR_ARG);
     CHECK(aq_render_page({nullptr, 64, 48, 3, 192}, &s, dst.data(), dst.size()) == AQ_ERR_ARG);
-    for (float* q : {bad_nan, line, crossed, far}) {
+    for (float* q : {bad_nan, far}) {
         s.quad = q;
         CHECK(aq_render_size(64, 48, 3, &s, size) == AQ_ERR_ARG);
         CHECK(aq_render_page(view(img), &s, dst.data(), dst.size()) == AQ_ERR_ARG);
@@ -196,6 +197,41 @@ TEST(render_api_rejects_bad_input) {
     CHECK(aq_warp_into(view(img), good, 1 << 20, 1 << 20, dst.data(), dst.size()) == AQ_ERR_ARG);
     CHECK(aq_shrink_into(view(img), 65, 48, 3, dst.data(), dst.size()) == AQ_ERR_ARG);
     CHECK(aq_place_rows(view(img), 1, 48, 0, dst.data(), dst.size()) == AQ_ERR_ARG);
+}
+
+TEST(crops_that_are_no_sheet_show_the_box_around_them) {
+    // What the crop screen can produce: crossed, dented, and corners on one
+    // line or on top of each other.
+    const aq::Image img = noise(64, 48, 3);
+    const float shapes[5][8] = {{4, 4, 60, 44, 60, 4, 4, 44}, {40, 30, 60, 4, 60, 44, 4, 44}, {4, 4, 30, 24, 56, 44, 17, 14},
+                                {60, 44, 60, 4, 60, 44, 4, 44}, {4, 4, 4, 4, 4, 4, 4, 4}};
+    const int want[5][2] = {{56, 40}, {56, 40}, {52, 40}, {56, 40}, {2, 2}};
+    for (int i = 0; i < 5; ++i) {
+        const aq_page_spec s{shapes[i], 0, AQ_FILTER_ORIGINAL, 0, nullptr};
+        int size[3];
+        CHECK(aq_render_size(64, 48, 3, &s, size) == AQ_OK);
+        CHECK(std::abs(size[0] - want[i][0]) <= 2 && std::abs(size[1] - want[i][1]) <= 2);
+        std::vector<uint8_t> dst(static_cast<size_t>(size[0]) * size[1] * 3);
+        CHECK(aq_render_page(view(img), &s, dst.data(), dst.size()) == AQ_OK);
+    }
+}
+
+TEST(lack_of_memory_on_any_thread_reaches_the_caller) {
+    aq::set_worker_threads(4);
+    for (int bad = 0; bad < 640; bad += 64) {
+        std::atomic<int> done{0};
+        bool caught = false;
+        try {
+            aq::parallel_blocks(640, 16, [&](int a, int b) {
+                if (a <= bad && bad < b) throw std::bad_alloc();
+                done += b - a;
+            });
+        } catch (const std::bad_alloc&) {
+            caught = true;
+        }
+        CHECK(caught && done < 640);
+    }
+    aq::set_worker_threads(0);
 }
 
 TEST(strips_put_together_equal_the_whole_photo) {

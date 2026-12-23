@@ -126,8 +126,10 @@ void normalize_lighting(const MutableView& img) {
             for (int x = 0; x < w;) {
                 const float fx = (static_cast<float>(x) + 0.5f) / static_cast<float>(m.cell) - 0.5f;
                 const int c0 = std::clamp(static_cast<int>(std::floor(fx)), 0, m.cols - 1), c1 = std::min(c0 + 1, m.cols - 1);
-                // End of the span that shares c0: its position reaches c0 + 1.
-                const int end = std::min(w, std::max(x + 1, static_cast<int>(std::ceil((static_cast<float>(c0) + 1.5f) * static_cast<float>(m.cell) - 0.5f))));
+                // End of the span that shares c0: its position reaches c0 + 1. Left
+                // of the first cell's centre the gain stays the same.
+                const float to = fx < 0 ? 0.5f : static_cast<float>(c0) + 1.5f;
+                const int end = std::min(w, std::max(x + 1, static_cast<int>(std::ceil(to * static_cast<float>(m.cell) - 0.5f))));
                 const int32_t t0 = static_cast<int32_t>(std::clamp(fx - static_cast<float>(c0), 0.0f, 1.0f) * 65536.0f);
                 const int32_t dt = fx < 0 || c1 == c0 ? 0 : 65536 / m.cell;
                 for (int k = 0; k < ch; ++k) {

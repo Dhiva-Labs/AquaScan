@@ -32,6 +32,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
@@ -41,6 +42,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.toSize
 import com.dhivalabs.aquascan.R
 import com.dhivalabs.aquascan.ScanViewModel
 import com.dhivalabs.aquascan.core.Point
@@ -52,6 +54,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.hypot
 import kotlin.math.min
+
+/** Where to draw a corner. One that lies outside the photo, because the page is cut off there, stays in reach at the edge. */
+private fun handle(p: Point, photo: Offset, bmp: Bitmap, scale: Float, screen: Size, margin: Float) = Offset(
+    (photo.x + p.x * bmp.width * scale).coerceIn(-margin, screen.width + margin),
+    (photo.y + p.y * bmp.height * scale).coerceIn(-margin, screen.height + margin),
+)
 
 /** Drag the four corners of the page. Corners are kept relative (0..1) to the photo. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -69,6 +77,7 @@ fun CropScreen(vm: ScanViewModel, pageId: String) {
         }
     }
     var quad by remember { mutableStateOf(page.edit.crop ?: Quad.fullFrame(1, 1)) }
+    var shape by remember { mutableStateOf(page.edit.shape) }  // set while the page is bent
     var dragging by remember { mutableIntStateOf(-1) }
     val accent = MaterialTheme.colorScheme.primary
 
@@ -94,7 +103,7 @@ fun CropScreen(vm: ScanViewModel, pageId: String) {
                             detectDragGestures(
                                 onDragStart = { at ->
                                     val (o, s) = fit()
-                                    val pts = quad.corners.map { Offset(o.x + it.x * bmp.width * s, o.y + it.y * bmp.height * s) }
+                                    val pts = quad.corners.map { handle(it, o, bmp, s, size.toSize(), 16.dp.toPx()) }
                                     val nearest = pts.indices.minBy { hypot(pts[it].x - at.x, pts[it].y - at.y) }
                                     dragging = if (hypot(pts[nearest].x - at.x, pts[nearest].y - at.y) < 64.dp.toPx()) nearest else -1
                                 },
@@ -105,9 +114,11 @@ fun CropScreen(vm: ScanViewModel, pageId: String) {
                                 change.consume()
                                 val (_, s) = fit()
                                 val c = quad.corners[dragging]
-                                val nx = (c.x + drag.x / (bmp.width * s)).coerceIn(0f, 1f)
-                                val ny = (c.y + drag.y / (bmp.height * s)).coerceIn(0f, 1f)
+                                // Not out of the photo, unless the page was found to go on there.
+                                val nx = (c.x + drag.x / (bmp.width * s)).coerceIn(minOf(0f, c.x), maxOf(1f, c.x))
+                                val ny = (c.y + drag.y / (bmp.height * s)).coerceIn(minOf(0f, c.y), maxOf(1f, c.y))
                                 quad = quad.withCorner(dragging, Point(nx, ny))
+                                shape = shape?.withCorner(dragging, Point(nx, ny))
                             }
                         },
                     ) {
@@ -118,10 +129,13 @@ fun CropScreen(vm: ScanViewModel, pageId: String) {
                             dstOffset = IntOffset(o.x.toInt(), o.y.toInt()),
                             dstSize = IntSize((bmp.width * s).toInt(), (bmp.height * s).toInt()),
                         )
-                        val pts = quad.corners.map { Offset(o.x + it.x * bmp.width * s, o.y + it.y * bmp.height * s) }
+                        val pts = quad.corners.map { handle(it, o, bmp, s, size, 16.dp.toPx()) }
                         val path = Path().apply {
-                            moveTo(pts[0].x, pts[0].y)
-                            for (i in 1 until 4) lineTo(pts[i].x, pts[i].y)
+                            (shape?.outline ?: quad.corners).forEachIndexed { i, p ->
+                                val x = o.x + p.x * bmp.width * s
+                                val y = o.y + p.y * bmp.height * s
+                                if (i == 0) moveTo(x, y) else lineTo(x, y)
+                            }
                             close()
                         }
                         drawPath(path, accent.copy(alpha = 0.15f))
@@ -137,14 +151,20 @@ fun CropScreen(vm: ScanViewModel, pageId: String) {
                 Modifier.fillMaxWidth().navigationBarsPadding().padding(16.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                OutlinedButton(onClick = { quad = Quad.fullFrame(1, 1) }) { Text(stringResource(R.string.crop_reset)) }
+                OutlinedButton(onClick = {
+                    quad = Quad.fullFrame(1, 1)
+                    shape = null
+                }) { Text(stringResource(R.string.crop_reset)) }
                 OutlinedButton(onClick = {
                     scope.launch {
-                        withContext(Dispatchers.Default) { vm.detectCrop(vm.storage.original(page.sourceKey)) }?.let { quad = it }
+                        withContext(Dispatchers.Default) { vm.findPage(vm.storage.original(page.sourceKey)) }?.let {
+                            quad = it.quad
+                            shape = it.shape
+                        }
                     }
                 }) { Text(stringResource(R.string.crop_auto)) }
-                Button(onClick = {
-                    vm.mutate { setCrop(page.id, quad) }
+                Button(enabled = quad.isSheet, onClick = {
+                    vm.mutate { setCrop(page.id, quad, shape) }
                     vm.back()
                 }, modifier = Modifier.weight(1f)) { Text(stringResource(R.string.crop_apply)) }
             }

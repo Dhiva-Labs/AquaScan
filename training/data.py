@@ -57,9 +57,10 @@ if __name__ == "__main__":
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     jobs = [(a.out, i, a.textures, a.seed) for i in range(a.start, a.start + a.count // SHARD)]
+    gen.preload(a.textures)
     t0 = time.time()
     done = 0
-    with mp.Pool(a.workers, maxtasksperchild=20) as pool:
+    with mp.get_context("fork").Pool(a.workers, maxtasksperchild=20) as pool:
         for n in pool.imap_unordered(make, jobs):
             done += n
             print(f"{done} scenes, {done / (time.time() - t0):.1f}/s", flush=True)

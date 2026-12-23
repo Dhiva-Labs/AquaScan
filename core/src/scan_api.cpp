@@ -4,6 +4,7 @@
 #include <cmath>
 #include <new>
 
+#include "aquascan/pagenet.h"
 #include "aquascan/render.h"
 #include "aquascan/warp.h"
 #include "parallel.h"
@@ -34,6 +35,16 @@ bool read_spec(const aq_page_spec* s, aq::RenderSpec* out) {
     if (!s || s->filter < AQ_FILTER_ORIGINAL || s->filter > AQ_FILTER_LIGHTEN || !std::isfinite(s->focal)) return false;
     out->has_quad = s->quad != nullptr;
     if (s->quad && !read_quad(s->quad, &out->quad)) return false;
+    out->has_sides = s->quad && s->sides;
+    if (out->has_sides) {
+        static_assert(AQ_PAGE_SIDE_POINTS == aq::kCurvePoints, "sizes must match");
+        for (int k = 0; k < 4; ++k)
+            for (int i = 0; i < aq::kCurvePoints; ++i) {
+                const float* p = s->sides + 2 * (k * aq::kCurvePoints + i);
+                if (!std::isfinite(p[0]) || !std::isfinite(p[1])) return false;
+                out->sides.p[k][i] = {p[0], p[1]};
+            }
+    }
     out->turns = ((s->turns % 4) + 4) % 4;
     out->filter = static_cast<aq::Filter>(s->filter);
     out->focal = s->focal;
@@ -120,6 +131,39 @@ int aq_shrink_into(aq_image_view src, int width, int height, int channels, uint8
         return AQ_ERR_ARG;
     return guarded([&] {
         aq::shrink_into(view(src), aq::MutableView(dst, width, height, channels, static_cast<size_t>(width) * channels));
+        return static_cast<int>(AQ_OK);
+    });
+}
+
+int aq_page_input(aq_image_view photo, float* dst) {
+    static_assert(AQ_PAGE_INPUT_FLOATS == 3 * aq::kNetWidth * aq::kNetHeight, "sizes must match");
+    static_assert(AQ_PAGE_MAP_FLOATS == 4 * aq::kMapWidth * aq::kMapHeight, "sizes must match");
+    static_assert(AQ_PAGE_SIDE_POINTS == aq::kSidePoints, "sizes must match");
+    if (!valid(photo) || !dst) return AQ_ERR_ARG;
+    return guarded([&] {
+        aq::page_input(view(photo), dst);
+        return static_cast<int>(AQ_OK);
+    });
+}
+
+int aq_page_find(aq_image_view photo, const float* maps, float score, int refine, aq_page* out) {
+    if (!maps || !out || photo.width <= 0 || photo.height <= 0 || photo.width > kMaxSide || photo.height > kMaxSide || (refine && !valid(photo)))
+        return AQ_ERR_ARG;
+    return guarded([&] {
+        aq::PageOutline p = aq::page_from_maps(maps, score, photo.width, photo.height);
+        if (!p.found) return static_cast<int>(AQ_ERR_NOT_FOUND);
+        if (refine) aq::refine_outline(view(photo), maps, &p);
+        for (int i = 0; i < 4; ++i) {
+            out->quad[2 * i] = p.quad.p[i].x;
+            out->quad[2 * i + 1] = p.quad.p[i].y;
+            for (int k = 0; k < aq::kSidePoints; ++k) {
+                out->sides[i][k][0] = p.side[i][k].x;
+                out->sides[i][k][1] = p.side[i][k].y;
+            }
+        }
+        out->confidence = p.confidence;
+        out->bend = p.bend;
+        out->cut = p.cut;
         return static_cast<int>(AQ_OK);
     });
 }

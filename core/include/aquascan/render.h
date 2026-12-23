@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "aquascan/curve.h"
 #include "aquascan/image.h"
 #include "aquascan/imgproc.h"
 
@@ -10,6 +11,10 @@ namespace aq {
 struct RenderSpec {
     bool has_quad = false;   // false: the whole photo
     Quad quad;               // page corners in photo pixels; may lie outside
+    // Shape of the page's sides, for a bent sheet. Their ends are the quad's
+    // corners. Nearly straight sides are treated as straight.
+    bool has_sides = false;
+    PageSides sides;
     int turns = 0;           // clockwise quarter turns of the finished page
     Filter filter = Filter::Original;
     // Lens focal length as a share of the photo's longer side, used to undo

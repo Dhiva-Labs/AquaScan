@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <exception>
 #include <thread>
 #include <vector>
 
@@ -16,7 +17,9 @@ int worker_threads();
 void set_worker_threads(int n);
 
 // Calls fn(begin, end) for blocks covering [0, n). Runs on the calling thread
-// alone when the work is small. fn must not throw.
+// alone when the work is small. When fn throws on any thread, the rest of the
+// work is dropped and the first exception is thrown again on the calling
+// thread, once all others have ended.
 template <typename Fn>
 void parallel_blocks(int n, int block, const Fn& fn, int min_parallel = 64) {
     if (n <= 0) return;
@@ -27,11 +30,17 @@ void parallel_blocks(int n, int block, const Fn& fn, int min_parallel = 64) {
         return;
     }
     std::atomic<int> next{0};
-    auto work = [&]() {
-        for (;;) {
-            const int b = next.fetch_add(block, std::memory_order_relaxed);
-            if (b >= n) return;
-            fn(b, std::min(n, b + block));
+    std::atomic<bool> failed{false};
+    std::exception_ptr error;
+    auto work = [&]() noexcept {
+        try {
+            while (!failed.load(std::memory_order_relaxed)) {
+                const int b = next.fetch_add(block, std::memory_order_relaxed);
+                if (b >= n) return;
+                fn(b, std::min(n, b + block));
+            }
+        } catch (...) {
+            if (!failed.exchange(true)) error = std::current_exception();
         }
     };
     std::vector<std::thread> pool;
@@ -43,6 +52,7 @@ void parallel_blocks(int n, int block, const Fn& fn, int min_parallel = 64) {
     }
     work();
     for (std::thread& t : pool) t.join();
+    if (error) std::rethrow_exception(error);
 }
 
 }  // namespace aq
