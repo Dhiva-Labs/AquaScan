@@ -5,12 +5,28 @@
     <!-- Library -->
     <string name="library_title">Documents</string>
     <string name="library_empty_title">Scan your first document</string>
+    <string name="library_none_saved">No saved documents yet</string>
+    <string name="scan_name">Scan %1$s</string>
+    <string name="draft_title">Unfinished scan</string>
+    <plurals name="draft_pages">
+        <item quantity="one">%d page, not saved yet</item>
+        <item quantity="other">%d pages, not saved yet</item>
+    </plurals>
+    <string name="draft_continue">Continue</string>
+    <string name="draft_ask_title">You have an unfinished scan</string>
+    <plurals name="draft_ask_text">
+        <item quantity="one">It has %d page. Add to it, or start a new scan. Starting new deletes that page.</item>
+        <item quantity="other">It has %d pages. Add to it, or start a new scan. Starting new deletes those pages.</item>
+    </plurals>
+    <string name="draft_add">Add pages</string>
+    <string name="draft_put_aside">Your unfinished scan can\'t be opened right now. AquaScan will try again the next time it starts.</string>
+    <string name="draft_new">Start new</string>
     <string name="library_empty">Notes, lab records, forms: crisp PDFs in seconds.</string>
     <string name="privacy_badge">Offline · No account · No tracking</string>
     <string name="action_search">Search</string>
     <string name="search_hint">Search notes, lab records…</string>
     <string name="search_none">Nothing matches "%1$s".</string>
-    <string name="action_sort">Sort</string>
+    <string name="action_sort">Sort and view</string>
     <string name="sort_newest">Newest first</string>
     <string name="sort_oldest">Oldest first</string>
     <string name="sort_name">Name</string>
@@ -20,14 +36,14 @@
     <string name="action_more">More</string>
     <string name="action_rename">Rename</string>
     <string name="rename_title">Rename document</string>
-    <string name="rename_failed">Could not rename.</string>
+    <string name="rename_failed">Couldn\'t rename the document.</string>
     <plurals name="doc_count">
         <item quantity="one">%d document</item>
         <item quantity="other">%d documents</item>
     </plurals>
     <plurals name="doc_details_pages">
-        <item quantity="one">%1$d page · %2$s · %3$s</item>
-        <item quantity="other">%1$d pages · %2$s · %3$s</item>
+        <item quantity="one">%1$d page\u00a0· %2$s\u00a0· %3$s</item>
+        <item quantity="other">%1$d pages\u00a0· %2$s\u00a0· %3$s</item>
     </plurals>
     <string name="action_scan">Scan</string>
     <string name="action_import">Import photos</string>
@@ -35,7 +51,10 @@
     <string name="action_open">Open</string>
     <string name="action_save_to_device">Save to device</string>
     <string name="action_delete">Delete</string>
-    <string name="doc_details">%1$s · %2$s</string>
+    <string name="doc_unreadable">Can\'t open this file · %1$s</string>
+    <string name="doc_locked">This document can\'t be opened on this phone right now.</string>
+    <string name="doc_details">%1$s\u00a0· %2$s</string>
+    <string name="just_now">Just now</string>
     <string name="delete_confirm_title">Delete document?</string>
     <string name="delete_confirm_text">"%1$s" will be removed from AquaScan.</string>
     <string name="cancel">Cancel</string>
@@ -45,34 +64,42 @@
     <!-- Camera -->
     <string name="camera_permission_needed">AquaScan needs the camera to scan pages. Photos never leave your phone.</string>
     <string name="grant_permission">Allow camera</string>
+    <string name="camera_permission_settings">Camera access is turned off for AquaScan. Turn it on in the phone\'s settings, under Permissions.</string>
+    <string name="open_settings">Open settings</string>
+    <string name="camera_title">Camera</string>
+    <string name="camera_close">Close camera</string>
+    <string name="camera_error">The camera can\'t be opened. Another app may be using it.</string>
+    <string name="action_retry">Try again</string>
+    <plurals name="review_pages">
+        <item quantity="one">Review %d page</item>
+        <item quantity="other">Review %d pages</item>
+    </plurals>
+    <string name="action_done_short">Done</string>
     <string name="camera_hint_found">Hold steady…</string>
     <string name="camera_hint_manual">Page found. Tap the shutter.</string>
     <string name="camera_hint_next">Got it. Next page.</string>
     <string name="torch">Light</string>
     <string name="camera_hint_searching">Looking for a page…</string>
     <string name="action_capture">Capture</string>
-    <string name="action_done">Done (%1$d)</string>
     <string name="auto_capture">Auto</string>
     <string name="manual_capture">Manual</string>
-    <string name="capture_failed">Could not take the photo.</string>
+    <string name="capture_failed">Couldn\'t take the photo. Try again.</string>
 
     <!-- Review -->
-    <string name="review_title">%1$d pages</string>
-    <string name="review_hint">Tap a page to edit it. Long-press to select; hold and drag to move it.</string>
+    <string name="review_title">Pages of this scan</string>
+    <string name="page_title">Page view</string>
+    <string name="review_hint">Hold a page to select it, or hold and drag to move it.</string>
     <plurals name="applying_all">
-        <item quantity="one">Applying to %d page</item>
-        <item quantity="other">Applying to all %d pages</item>
+        <item quantity="one">Edits apply to %d page</item>
+        <item quantity="other">Edits apply to all %d pages</item>
     </plurals>
     <plurals name="applying_selected">
-        <item quantity="one">Applying to %d selected page</item>
-        <item quantity="other">Applying to %d selected pages</item>
+        <item quantity="one">Edits apply to %d selected page</item>
+        <item quantity="other">Edits apply to %d selected pages</item>
     </plurals>
-    <string name="tap_to_crop">Tap to crop</string>
     <string name="badge_new">New</string>
     <string name="estimated_size">Est. ~%1$s</string>
-    <string name="using_wallpaper">Using wallpaper colours</string>
     <string name="page_of">Page %1$d of %2$d</string>
-    <string name="review_hint_selected">Edits apply to the selected pages only.</string>
     <string name="selected_count">%1$d selected</string>
     <string name="action_clear_selection">Clear selection</string>
     <string name="action_select_none">Select none</string>
@@ -88,12 +115,26 @@
     <string name="action_move_left">Earlier</string>
     <string name="action_move_right">Later</string>
     <string name="action_duplicate">Duplicate</string>
+    <string name="action_select">Select</string>
+    <string name="review_empty">No pages left</string>
+    <string name="review_empty_text">Undo, or add pages with the camera or from your photos.</string>
+    <string name="adding_photo">Adding the last photo…</string>
+    <string name="photo_unreadable">Can\'t read this photo</string>
+    <string name="page_unreadable_label">Page %1$d of %2$d, photo can\'t be read</string>
+    <string name="unreadable_title">This photo can\'t be read</string>
+    <string name="unreadable_text">The file may be damaged. Remove it, then add the page again.</string>
+    <string name="remove_page">Remove page</string>
+    <string name="page_unreadable">Page %1$d can\'t be read. Remove it, then try again.</string>
     <string name="action_undo">Undo</string>
     <string name="action_redo">Redo</string>
     <string name="action_select_all">Select all</string>
     <string name="action_discard">Discard</string>
     <string name="discard_confirm_title">Discard this scan?</string>
-    <string name="discard_confirm_text">The photos in this scan will be deleted.</string>
+    <plurals name="discard_confirm_text">
+        <item quantity="one">%d page will be deleted.</item>
+        <item quantity="other">%d pages will be deleted.</item>
+    </plurals>
+    <string name="keep">Keep</string>
     <string name="filter_original">Original</string>
     <string name="filter_gray">Gray</string>
     <string name="filter_bw">B&amp;W</string>
@@ -105,9 +146,20 @@
     <string name="crop_reset">Whole photo</string>
     <string name="crop_auto">Auto detect</string>
     <string name="crop_apply">Apply</string>
+    <string name="crop_none_found">No page outline found. Drag the corners by hand.</string>
+    <string name="corner_top_left">Top left corner</string>
+    <string name="corner_top_right">Top right corner</string>
+    <string name="corner_bottom_right">Bottom right corner</string>
+    <string name="corner_bottom_left">Bottom left corner</string>
+    <string name="corner_position">%1$d%% from the left, %2$d%% from the top</string>
+    <string name="corners_invalid">The corners don\'t make a page.</string>
+    <string name="move_left">Move left</string>
+    <string name="move_right">Move right</string>
+    <string name="move_up">Move up</string>
+    <string name="move_down">Move down</string>
 
     <!-- Export -->
-    <string name="export_title">Save as PDF</string>
+    <string name="export_title">Save PDF</string>
     <string name="export_name">Name</string>
     <string name="export_page_size">Page size</string>
     <string name="export_quality">Quality</string>
@@ -117,8 +169,16 @@
     <string name="quality_small">Small</string>
     <string name="quality_balanced">Balanced</string>
     <string name="quality_high">High</string>
-    <string name="exporting">Saving page %1$d of %2$d…</string>
-    <string name="export_failed">Could not save the PDF: %1$s</string>
+    <string name="export_failed">Couldn\'t save the PDF. Your pages are still here.</string>
+    <string name="storage_full">Your phone is almost full. Free some space, then try again.</string>
+    <string name="import_none">None of those photos could be read.</string>
+    <string name="import_some">%1$d of %2$d photos couldn\'t be read and were skipped.</string>
+    <string name="work_export">Saving PDF</string>
+    <string name="work_read">Reading text</string>
+    <string name="work_import">Adding photos</string>
+    <string name="work_stopping">Stopping…</string>
+    <string name="work_keep_open">Keep AquaScan open.</string>
+    <string name="work_stopped">Stopped. Your pages are still here.</string>
     <string name="export_done">Saved %1$s</string>
     <string name="export_done_plain">Saved %1$s, but not encrypted yet: this phone\'s secure storage did not respond. AquaScan will try again.</string>
     <string name="export_searchable">Searchable text</string>
@@ -127,8 +187,11 @@
 
     <!-- Text recognition -->
     <string name="action_read_text">Copy text</string>
-    <string name="reading_text">Reading text: page %1$d of %2$d…</string>
-    <string name="read_text_failed">Could not read the text: %1$s</string>
+    <string name="read_text_failed">Couldn\'t read the text. Try again.</string>
+    <string name="text_too_long">That is too much text to copy or share at once. Save it as a file instead.</string>
+    <string name="reread_title">Read the pages again?</string>
+    <string name="reread_text">Your changes to the text will be replaced.</string>
+    <string name="reread_confirm">Read again</string>
     <string name="text_title">Text</string>
     <string name="text_none_found">No text found. Try another language, the Enhance filter, or a closer photo.</string>
     <string name="ocr_language">Language</string>
@@ -136,8 +199,7 @@
     <string name="action_copy">Copy</string>
     <string name="action_save_txt">Save .txt</string>
     <string name="copied">Copied.</string>
-    <string name="text_too_long">The text is too long for that. Use Save .txt instead.</string>
-    <string name="save_failed">Could not save.</string>
+    <string name="save_failed">Couldn\'t save the file.</string>
 
     <!-- Settings -->
     <string name="settings_title">Settings</string>
@@ -150,6 +212,13 @@
     <string name="settings_dynamic_hint">Match your phone\'s Material You colours.</string>
     <string name="settings_accent">Accent colour</string>
     <string name="settings_accent_hint">Turn off wallpaper colours to pick an accent.</string>
+    <string name="accent_aqua">Aqua</string>
+    <string name="accent_ocean">Ocean</string>
+    <string name="accent_forest">Forest</string>
+    <string name="accent_violet">Violet</string>
+    <string name="accent_sunset">Sunset</string>
+    <string name="accent_rose">Rose</string>
+    <string name="accent_slate">Slate</string>
     <string name="settings_black">Pure black</string>
     <string name="settings_black_hint">True black with crisp 1 dp borders. Saves battery on OLED.</string>
     <string name="settings_scanning">Scanning</string>
@@ -167,6 +236,7 @@
     <string name="settings_searchable_hint">Add an invisible text layer so you can search and copy text.</string>
     <string name="settings_about">About</string>
     <string name="settings_privacy">100% on-device. No account, no trackers, no internet permission.</string>
+    <string name="settings_privacy_cloud">Scanning happens on this phone. No trackers. PDFs go to your own Google Drive only if you connect it.</string>
     <string name="settings_version">Version %1$s · Free and open source (GPL-3.0)</string>
     <string name="settings_source">Source code on GitHub</string>
     <string name="settings_reset">Reset settings</string>

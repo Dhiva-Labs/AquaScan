@@ -61,6 +61,26 @@ class ScanDocument(
         commit(state.copy(pages = state.pages.toMutableList().apply { add(index, page) }))
     }
 
+    /**
+     * Adds a page that has just arrived from the camera. This is no undo step: the
+     * page joins every remembered state, so neither Undo nor Redo takes away a
+     * page that nobody removed.
+     */
+    fun append(page: Page) {
+        val states = undoStack + redoStack + state
+        require(states.none { s -> s.pages.any { it.id == page.id } }) { "duplicate page id ${page.id}" }
+        fun State.withPage() = copy(pages = pages + page)
+        state = state.withPage()
+        for (stack in listOf(undoStack, redoStack)) for (i in stack.indices) stack[i] = stack[i].withPage()
+    }
+
+    /** Adds several pages at the end as one undo step. */
+    fun addAll(pages: List<Page>) {
+        val list = state.pages + pages
+        requireUniqueIds(list)
+        commit(state.copy(pages = list))
+    }
+
     /** Moves the page at [from] so that it ends up at index [to] (drag to reorder). */
     fun move(from: Int, to: Int) {
         val n = state.pages.size
@@ -91,6 +111,13 @@ class ScanDocument(
         val index = state.pages.indexOfFirst { it.id == id }
         require(index >= 0) { "no page $id" }
         insert(index + 1, state.pages[index].copy(id = newId))
+    }
+
+    /** Copies every page in [ids], each copy right after its original, as one undo step. */
+    fun duplicateAll(ids: Set<String>, newId: () -> String) {
+        val list = state.pages.flatMap { if (it.id in ids) listOf(it, it.copy(id = newId())) else listOf(it) }
+        requireUniqueIds(list)
+        commit(state.copy(pages = list))
     }
 
     /** Batch edit: applies [transform] to every selected page as one undo step. */

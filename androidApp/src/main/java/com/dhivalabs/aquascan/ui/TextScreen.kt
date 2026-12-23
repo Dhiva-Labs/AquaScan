@@ -3,144 +3,175 @@ package com.dhivalabs.aquascan.ui
 
 import android.content.ClipData
 import android.content.ClipboardManager
-import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.PersistableBundle
-import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.LifecycleStartEffect
 import com.dhivalabs.aquascan.R
 import com.dhivalabs.aquascan.ScanViewModel
+import com.dhivalabs.aquascan.core.ocr.OcrLanguage
 
-/** Shows the recognised text: edit it, copy it, share it or save it as a .txt file. */
+/** The most text other apps can be handed directly; Android refuses much more than this at once. */
+private const val MAX_HANDOVER = 100_000
+
+/** Shows the recognised text page by page: edit it, copy it, share it or save it as a .txt file. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TextScreen(vm: ScanViewModel) {
     val ctx = LocalContext.current
     val saveTxt = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
-        if (uri != null) vm.saveTextToUri(vm.recognizedText, uri) { ok ->
-            Toast.makeText(ctx, if (ok) R.string.saved_to_device else R.string.save_failed, Toast.LENGTH_SHORT).show()
-        }
+        if (uri != null) vm.saveTextToUri(vm.recognizedText, uri) { ok -> vm.say(if (ok) R.string.saved_to_device else R.string.save_failed) }
+    }
+    LifecycleStartEffect(Unit) { onStopOrDispose { vm.keepText() } }
+    val pages = vm.recognizedPages
+    val hasText by remember { derivedStateOf { pages.any { it.isNotBlank() } } }
+    /** Runs [use] with the whole text, unless there is more of it than the phone can pass on. */
+    fun handOver(use: (String) -> Unit) {
+        val text = vm.recognizedText
+        // Some phones refuse even less.
+        val ok = text.length <= MAX_HANDOVER && runCatching { use(text) }.isSuccess
+        if (!ok) vm.say(R.string.text_too_long)
     }
     Scaffold(
+        snackbarHost = { SnackbarHost(LocalSnackbar.current) },
         topBar = {
             TopAppBar(
                 title = { Text(stringResource(R.string.text_title)) },
                 navigationIcon = { IconAction(R.drawable.ic_arrow_back, stringResource(R.string.action_back)) { vm.back() } },
+                expandedHeight = if (isShortWindow()) 48.dp else 64.dp,
             )
         },
         bottomBar = {
-            Surface(tonalElevation = 3.dp) {
-                Row(
-                    Modifier.fillMaxWidth().navigationBarsPadding().padding(12.dp)
-                        .horizontalScroll(rememberScrollState()),
+            Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
+                FlowRow(
+                    Modifier.fillMaxWidth()
+                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Button(onClick = {
-                        val clip = ClipData.newPlainText(ctx.getString(R.string.text_title), vm.recognizedText)
-                        // Keeps the text out of the clipboard preview Android shows on top of the app.
-                        clip.description.extras = PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
-                        val ok = ctx.tryText { ctx.getSystemService(ClipboardManager::class.java).setPrimaryClip(clip) }
-                        if (ok) Toast.makeText(ctx, R.string.copied, Toast.LENGTH_SHORT).show()
-                    }, enabled = vm.recognizedText.isNotEmpty()) { Text(stringResource(R.string.action_copy)) }
+                        handOver { text ->
+                            val cm = ctx.getSystemService(ClipboardManager::class.java)
+                            val clip = ClipData.newPlainText(ctx.getString(R.string.text_title), text)
+                            // Keeps the text out of the clipboard preview Android shows on top of the app.
+                            clip.description.extras = PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
+                            cm.setPrimaryClip(clip)
+                            // From Android 13 on, the system shows what was copied.
+                            if (Build.VERSION.SDK_INT < 33) vm.say(R.string.copied)
+                        }
+                    }, enabled = hasText) { Text(stringResource(R.string.action_copy)) }
                     OutlinedButton(onClick = {
-                        val send = Intent(Intent.ACTION_SEND).setType("text/plain")
-                            .putExtra(Intent.EXTRA_TEXT, vm.recognizedText)
-                        ctx.tryText { ctx.startActivity(Intent.createChooser(send, null)) }
-                    }, enabled = vm.recognizedText.isNotEmpty()) { Text(stringResource(R.string.action_share)) }
-                    OutlinedButton(onClick = { saveTxt.launch(vm.document.title + ".txt") }, enabled = vm.recognizedText.isNotEmpty()) {
+                        handOver { text ->
+                            val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
+                            ctx.startActivity(Intent.createChooser(send, null))
+                        }
+                    }, enabled = hasText) { Text(stringResource(R.string.action_share)) }
+                    OutlinedButton(onClick = { saveTxt.launch(vm.document.title + ".txt") }, enabled = hasText) {
                         Text(stringResource(R.string.action_save_txt))
                     }
                 }
             }
         },
     ) { pad ->
-        Column(Modifier.padding(pad).fillMaxSize().padding(horizontal = 12.dp)) {
-            vm.busyMessage?.let {
-                LinearProgressIndicator(Modifier.fillMaxWidth())
-                Text(it, style = MaterialTheme.typography.bodySmall)
-            }
-            if (vm.ocrLanguages.size > 1) {
+        // One field per page: only the pages in view are laid out, however long the scan is.
+        LazyColumn(
+            Modifier.padding(pad).consumeWindowInsets(pad).imePadding().fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (vm.ocrLanguages.size > 1) item {
                 Text(stringResource(R.string.ocr_language), style = MaterialTheme.typography.labelLarge)
-                LanguageChips(vm, rereadOnChange = true)
+                LanguageChips(vm, reread = true)
             }
-            if (vm.recognizedText.isEmpty() && vm.busyMessage == null) {
+            if (!hasText && !vm.textEdited) item {
                 Text(
                     stringResource(R.string.text_none_found),
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.padding(vertical = 16.dp),
                 )
             }
-            OutlinedTextField(
-                value = vm.recognizedText,
-                onValueChange = { vm.recognizedText = it },
-                modifier = Modifier.fillMaxWidth().weight(1f).padding(vertical = 8.dp),
-                textStyle = MaterialTheme.typography.bodyLarge.copy(lineHeight = 24.sp),
-            )
+            else itemsIndexed(pages) { i, text ->
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { vm.editText(i, it) },
+                    label = { Text(stringResource(R.string.page_of, i + 1, pages.size)) },
+                    modifier = Modifier.fillMaxWidth(),
+                    textStyle = MaterialTheme.typography.bodyLarge,
+                )
+            }
         }
     }
 }
 
-/** Android refuses to pass on very long texts (hundreds of pages): points to "Save .txt" then. */
-private inline fun Context.tryText(action: () -> Unit): Boolean = try {
-    action()
-    true
-} catch (_: RuntimeException) {
-    Toast.makeText(this, R.string.text_too_long, Toast.LENGTH_LONG).show()
-    false
-}
-
-/** Picks the OCR language; with [rereadOnChange] the pages are read again in the new language. */
+/** Picks the text recognition language; with [reread] the pages are read again in the new language. */
 @Composable
-fun LanguageChips(vm: ScanViewModel, rereadOnChange: Boolean = false) {
-    val ctx = LocalContext.current
-    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+fun LanguageChips(vm: ScanViewModel, reread: Boolean = false) {
+    var asking by remember { mutableStateOf<OcrLanguage?>(null) }
+    fun choose(lang: OcrLanguage) = if (reread) vm.readAgain(lang) else vm.chooseOcrLanguage(lang)
+    FlowRow(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         for (lang in vm.ocrLanguages) {
-            FilterChip(
-                selected = vm.ocrLanguage == lang,
-                onClick = {
-                    if (vm.ocrLanguage != lang) {
-                        vm.chooseOcrLanguage(lang)
-                        if (rereadOnChange) vm.readText { err ->
-                            Toast.makeText(ctx, ctx.getString(R.string.read_text_failed, err), Toast.LENGTH_LONG).show()
-                        }
-                    }
-                },
-                label = { Text(lang.nativeName()) },
-                shape = androidx.compose.foundation.shape.CircleShape,
-            )
+            ChoiceChip(lang.nativeName(), vm.ocrLanguage == lang) {
+                when {
+                    vm.ocrLanguage == lang -> Unit
+                    reread && vm.textEdited -> asking = lang
+                    else -> choose(lang)
+                }
+            }
         }
+    }
+    asking?.let { lang ->
+        AlertDialog(
+            onDismissRequest = { asking = null },
+            title = { Text(stringResource(R.string.reread_title)) },
+            text = { DialogText(stringResource(R.string.reread_text)) },
+            confirmButton = { TextButton(onClick = { asking = null; choose(lang) }) { Text(stringResource(R.string.reread_confirm)) } },
+            dismissButton = { TextButton(onClick = { asking = null }) { Text(stringResource(R.string.cancel)) } },
+        )
     }
 }
 
 /** Short native-script name for chips: English, தமிழ், हिन्दी. */
-fun com.dhivalabs.aquascan.core.ocr.OcrLanguage.nativeName(): String = when (code) {
+fun OcrLanguage.nativeName(): String = when (code) {
     "ta" -> "தமிழ்"
     "hi" -> "हिन्दी"
     else -> "English"
