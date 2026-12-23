@@ -352,6 +352,8 @@ Ring uncover_corners(const Ring& in, const float* hand, std::vector<Peak>* corne
         while (k + run < n && in.cut[(first + k + run) % n] == Ring::HIDDEN) ++run;
         const int j = (first + k + run) % n;
         V pa, da, pb, db;
+        // More corners than this are nonsense, and trying them all is slow.
+        if (corners->size() >= 16) continue;
         if (!direction(i, -1, &pa, &da) || !direction(j, 1, &pb, &db)) continue;
         bool ok;
         const V x = crossing(pa, da, pb, db, &ok);
@@ -574,9 +576,9 @@ struct SidePts {
     bool all_cut() const { return !on_border.empty() && p.size() < 6; }
 };
 
-// A finger the network did not notice leaves a dent or a bump in a side that is
-// straight on both sides of it. A bent sheet has no such place: its sides are
-// bowed all along. Drops the points of the dent.
+// A finger the network did not notice, or not all of it, leaves a dent or a
+// bump in a side that is straight on both sides of it. Drops the points of the
+// dent, unless it is wide and no finger is near: that is a wave in the paper.
 void drop_dents(const float* hand, SidePts* s) {
     const std::vector<V>& p = s->p;
     const int n = static_cast<int>(p.size());
@@ -1160,7 +1162,7 @@ void refine_outline(const ImageView& photo, const float* maps, PageOutline* page
                 // At least onto the side that is known.
                 if (!straight[meet[c][k]] || straight[meet[c][1 - k]]) continue;
                 const V on = at[k] + dir[k] * (dot(old - at[k], dir[k]) / dot(dir[k], dir[k]));
-                q.p[c] = {static_cast<float>(on.x), static_cast<float>(on.y)};
+                if (len(on - old) < 4 * unit) q.p[c] = {static_cast<float>(on.x), static_cast<float>(on.y)};
             }
     }
     if (!quad_is_convex(q)) return;
