@@ -152,10 +152,11 @@ fun TextScreen(vm: ScanViewModel) {
 /** Picks the text recognition language; with [reread] the pages are read again in the new language. */
 @Composable
 fun LanguageChips(vm: ScanViewModel, reread: Boolean = false) {
+    val chosen = if (reread) vm.textLanguage else vm.ocrLanguage
     FlowRow(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         for (lang in vm.ocrLanguages) {
-            ChoiceChip(lang.nativeName(), vm.ocrLanguage == lang) {
-                if (vm.ocrLanguage != lang) if (reread) vm.readAgain(lang) else vm.chooseOcrLanguage(lang)
+            ChoiceChip(lang.nativeName(), chosen == lang) {
+                if (chosen != lang) if (reread) vm.readAgain(lang) else vm.chooseOcrLanguage(lang)
             }
         }
     }

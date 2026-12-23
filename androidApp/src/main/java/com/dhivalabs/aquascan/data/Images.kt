@@ -14,6 +14,7 @@ import androidx.exifinterface.media.ExifInterface
 import com.dhivalabs.aquascan.AquaScanApp
 import com.dhivalabs.aquascan.core.ScanEngine
 import com.dhivalabs.aquascan.core.ScanImage
+import com.dhivalabs.aquascan.core.vault.DamagedFileException
 import java.io.File
 import java.io.IOException
 import kotlin.math.min
@@ -59,11 +60,11 @@ object Images {
         }
     }
 
-    /** Null when the photo is missing or damaged. */
+    /** Null when the photo is missing or damaged. Throws when it only cannot be opened now. */
     private fun read(file: File): Source? = try {
         Source(AquaScanApp.storage.vault.read(file))
-    } catch (_: IOException) {
-        null
+    } catch (e: IOException) {
+        if (e is DamagedFileException || !file.exists()) null else throw e
     }
 
     /** Upright size of the original (after EXIF rotation) without decoding it; 0 x 0 when it cannot be read. */
@@ -75,7 +76,8 @@ object Images {
     /**
      * Decodes [file] upright as RGB with at most [maxPixels] pixels, or
      * null when it is not a readable photo. When memory runs out the photo
-     * is decoded at half the size instead.
+     * is decoded at half the size instead. Throws when the file cannot be
+     * opened now, for example because the secure storage does not answer.
      */
     @Suppress("UNUSED_PARAMETER")
     fun decode(file: File, maxPixels: Long, engine: ScanEngine): Decoded? {

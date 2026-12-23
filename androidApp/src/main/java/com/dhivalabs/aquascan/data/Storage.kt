@@ -16,7 +16,6 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
 /**
@@ -88,29 +87,29 @@ class Storage(context: Context) {
         arriving -= file.name
     }
 
-    private val leftovers = AtomicBoolean(true)
-
     /**
-     * The photos an earlier run of the app left behind, oldest first, except
-     * those in [known]. Only the first call finds any: later on, every photo
-     * belongs to a scan that is open in some window or still being saved.
+     * Set once a scan is open. From then on a photo can belong to one in
+     * another window or to one still being saved, so nothing is cleaned up
+     * until the app starts again.
      */
+    @Volatile var inUse = false
+
+    /** The photos an earlier run of the app left behind, oldest first, except those in [known]. */
     fun leftovers(known: Set<String>): List<File> =
-        if (!leftovers.getAndSet(false)) emptyList()
-        else originals.listFiles { f -> f.name !in known && f.name !in arriving }.orEmpty().sortedBy { it.lastModified() }
+        originals.listFiles { f -> f.name !in known && f.name !in arriving }.orEmpty().sortedBy { it.lastModified() }
 
     /** Deletes the photos of a scan that was saved or discarded. */
     fun dropOriginals(names: Collection<String>) = synchronized(this.names) { names.forEach { File(originals, it).delete() } }
 
-    /**
-     * Encrypts what was stored of the unfinished scan while the secure storage
-     * did not work: its [photos], its draft and its text, and what is put
-     * aside. Slow. Drafts and text must not be written meanwhile.
-     */
-    fun protectScan(photos: Collection<String>) {
-        if (!vault.encrypts) return
+    /** Encrypts a photo that was stored while the secure storage did not work. Slow. */
+    fun protectOriginal(name: String) {
+        runCatching { vault.sealExisting(original(name), names) }
+    }
+
+    /** The same for the draft and the text of the unfinished scan, and what is put aside. They must not be written meanwhile. */
+    fun protectDrafts() {
         val aside = root.listFiles { f -> f.name.startsWith("draft-") || f.name.startsWith("text-") }.orEmpty()
-        for (f in photos.map { original(it) } + draft + openText + aside) runCatching { vault.sealExisting(f, names) }
+        for (f in listOf(draft, openText) + aside) runCatching { vault.sealExisting(f, names) }
     }
 
     // The unfinished scan ---------------------------------------------------------
@@ -125,7 +124,7 @@ class Storage(context: Context) {
         val scans: List<Stored>,
         /** One has just been put aside because it could not be opened. */
         val putAside: Boolean,
-        /** One is still waiting for its key: its photos are unknown, so none may be cleaned up. */
+        /** One is still waiting for its key, or a scan is [inUse]: not all photos are known, so none may be cleaned up. */
         val waiting: Boolean,
         /** One was damaged, so nobody can say which pages its photos were. Not reported while another is [waiting]. */
         val damaged: Boolean,
@@ -143,11 +142,13 @@ class Storage(context: Context) {
      */
     fun readDrafts(): Drafts {
         val aside = root.listFiles { f -> f.name.startsWith("draft-") }.orEmpty().sortedBy { it.lastModified() }
+        // The app may have been closed when a draft had its new name, but its text not yet.
+        if (!draft.exists()) aside.lastOrNull { !openTextOf(it).exists() }?.let { openText.renameTo(openTextOf(it)) }
         val scans = ArrayList<Stored>()
         val old = ArrayList<File>()
         val damaged = ArrayList<File>()
         var putAside = false
-        var waiting = false
+        var waiting = inUse
         for (f in aside + draft) {
             if (!f.isFile) continue
             try {

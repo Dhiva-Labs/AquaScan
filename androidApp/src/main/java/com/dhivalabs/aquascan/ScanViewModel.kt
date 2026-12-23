@@ -12,7 +12,9 @@ import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
+import android.system.ErrnoException
 import android.system.Os
+import android.system.OsConstants
 import android.util.Log
 import android.util.LruCache
 import androidx.compose.runtime.getValue
@@ -43,6 +45,7 @@ import com.dhivalabs.aquascan.data.Ocr
 import com.dhivalabs.aquascan.data.Storage
 import com.dhivalabs.aquascan.data.toBitmap
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -51,28 +54,33 @@ import java.util.Date
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.min
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.ChannelResult
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.onTimeout
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -120,13 +128,19 @@ private class OpenText(val texts: List<String>, val pages: List<Page>, val lang:
             OpenText(texts, pages, lang, corrected).takeIf { texts.size == pages.size }
         }.getOrNull()
 
-        /** The text of scans that were joined, oldest first. */
-        fun join(all: List<OpenText>): OpenText? = if (all.size < 2) all.firstOrNull() else {
-            val text = LinkedHashMap<Page, String>()
-            for (t in all) t.pages.zip(t.texts).forEach { (page, words) -> text[page] = words }
-            OpenText(text.values.toList(), text.keys.toList(), all.last().lang, all.flatMap { it.corrected }.toSet())
+        /** The text of scans that were joined, oldest first. Like their pages, see [joinPages]. */
+        fun join(all: List<OpenText>): OpenText? = all.reduceOrNull { old, new ->
+            val pages = joinPages(old.pages, new.pages)
+            val text = old.pages.zip(old.texts).toMap() + new.pages.zip(new.texts)
+            OpenText(pages.map { text.getValue(it) }, pages, new.lang, (old.corrected + new.corrected).filter { it in pages }.toSet())
         }
     }
+}
+
+/** Pages of an older scan, then those of a newer one. A page that is in both is as the newer one has it. */
+private fun joinPages(old: List<Page>, new: List<Page>): List<Page> {
+    val ids = new.map { it.id }.toSet()
+    return old.filter { it.id !in ids } + new
 }
 
 /** Which pages to read, and in which language. */
@@ -273,7 +287,9 @@ class ScanViewModel(app: Application, private val saved: SavedStateHandle) : And
     /** Text read from the pages last sent to the Text screen, one entry per page; the user may edit it. */
     val recognizedPages = mutableStateListOf<String>()
     /** The pages and language [recognizedPages] was read from: opening it again needs no second reading. */
-    private var readFrom: Pair<List<Page>, OcrLanguage>? = null
+    private var readFrom by mutableStateOf<Pair<List<Page>, OcrLanguage>?>(null)
+    /** The language of that text. The chosen one can be another by now. */
+    val textLanguage: OcrLanguage get() = readFrom?.second ?: ocrLanguage
     /** Pages of [readFrom] whose text the user changed, which reading them again would replace. */
     private var corrected by mutableStateOf<Set<Page>>(emptySet())
     val textEdited: Boolean get() = corrected.isNotEmpty()
@@ -299,14 +315,21 @@ class ScanViewModel(app: Application, private val saved: SavedStateHandle) : And
         if (recognizedPages.isNotEmpty()) go(Screen.Text)
     }
 
-    /** Reads the pages whose text is open once more, in another language. */
-    fun readAgain(lang: OcrLanguage) = readText(lang, readFrom?.first?.map { it.id }?.toSet() ?: targets())
+    /** Reads the pages whose text is open once more, in another language. When they are all gone, the ones there are. */
+    fun readAgain(lang: OcrLanguage) {
+        val open = readFrom?.first.orEmpty().map { it.id }.toSet()
+        readText(lang, if (document.pages.any { it.id in open }) open else targets())
+    }
 
     /** The text is open on screen: keeps it, with the user's changes, in case the system closes the app meanwhile. */
     fun keepText() {
         val (pages, lang) = readFrom ?: return
-        val text = OpenText(recognizedPages.toList(), pages, lang, corrected).encode()
-        disk.launch { storage.writeOpenText(text) }
+        store(OpenText(recognizedPages.toList(), pages, lang, corrected))
+    }
+
+    private fun store(text: OpenText?) {
+        newText.set(NewText(text?.encode()))
+        saveDraft()
     }
 
     val recognizedText: String get() = recognizedPages.filter { it.isNotBlank() }.joinToString("\n\n") { it.trim() }
@@ -316,6 +339,11 @@ class ScanViewModel(app: Application, private val saved: SavedStateHandle) : And
     // Writes outlive the screen: the last edit must reach the disk even while the app closes.
     private val disk = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     private val drafts = Channel<String?>(Channel.CONFLATED)
+    /** Text for the disk, written together with the next draft. */
+    private class NewText(val text: String?)
+    private val newText = AtomicReference<NewText?>()
+    /** What the scan on screen was joined from. */
+    @Volatile private var joinedFrom = emptyList<File>()
     private val loaded = CompletableDeferred<Unit>()
 
     /**
@@ -327,28 +355,42 @@ class ScanViewModel(app: Application, private val saved: SavedStateHandle) : And
 
     /** Keeps the scan in progress on disk, so it is still there if the system closes the app. */
     private fun saveDraft() {
-        drafts.trySend(draftText())
+        drafts.trySend(if (document.size == 0 && arriving.isEmpty()) null else Draft.encode(document, arriving))
     }
-
-    private fun draftText(): String? = if (document.size == 0 && arriving.isEmpty()) null else Draft.encode(document, arriving)
 
     /**
      * Writes one draft after the other. While that fails, most likely because
      * the phone is full, the user knows about it and the newest one is tried
      * again: closing the app now would lose what changed since the last one.
      */
+    @OptIn(ExperimentalCoroutinesApi::class)
     private suspend fun writeDrafts() {
         for (first in drafts) {
-            var text = first
+            var draft = first
             var told = false
-            while (!storage.writeDraft(text)) {
+            while (!write(draft)) {
                 if (!told) say(R.string.draft_not_kept)
                 told = true
-                delay(DRAFT_RETRY_MS)
-                val newer = drafts.tryReceive()
-                if (newer.isSuccess) text = newer.getOrNull() else if (newer.isClosed) break
+                val newer = select<ChannelResult<String?>?> {
+                    drafts.onReceiveCatching { it }
+                    onTimeout(DRAFT_RETRY_MS) { null }
+                } ?: continue
+                if (newer.isClosed) break
+                draft = newer.getOrNull()
             }
         }
+    }
+
+    /** Writes the draft and any new text. Only when both are safe, what they were joined from is deleted. */
+    private fun write(draft: String?): Boolean {
+        val old = joinedFrom  // read first: it is set after the text
+        val new = newText.get()
+        val textKept = new == null || storage.writeOpenText(new.text)
+        if (textKept) newText.compareAndSet(new, null)
+        if (!storage.writeDraft(draft) || !textKept) return false
+        old.forEach { it.delete() }
+        if (old.isNotEmpty()) joinedFrom = emptyList()
+        return true
     }
 
     /** Every photo of this scan, those of removed pages included: they are kept for Undo. */
@@ -372,7 +414,8 @@ class ScanViewModel(app: Application, private val saved: SavedStateHandle) : And
 
     init {
         app.registerComponentCallbacks(memoryCallbacks)
-        viewModelScope.launch {
+        // Not the scope's own dispatcher, which can run all of this before the fields below are set.
+        viewModelScope.launch(Dispatchers.Main) {
             val (docs, found) = withContext(Dispatchers.IO) { loadDocuments() to loadDrafts() }
             documents = docs
             found.scan?.let { scan ->
@@ -385,14 +428,15 @@ class ScanViewModel(app: Application, private val saved: SavedStateHandle) : And
                 corrected = open.corrected
             }
             restoreScreens()
+            storage.inUse = true
             ready = true
             loaded.complete(Unit)
+            arriving += found.arriving  // so that the first draft written names all of them
             found.arriving.forEach { addOriginal(storage.original(it)) }
             if (found.old.isNotEmpty()) {
-                val draft = draftText()
-                val text = found.text?.encode()
-                // Only once their pages and text are safe in the current files.
-                disk.launch { if (storage.writeDraft(draft) && (text == null || storage.writeOpenText(text))) found.old.forEach { it.delete() } }
+                found.text?.let { newText.set(NewText(it.encode())) }
+                joinedFrom = found.old
+                saveDraft()
             }
             when {
                 found.damaged && found.arriving.isNotEmpty() -> say(R.string.draft_damaged)
@@ -401,7 +445,13 @@ class ScanViewModel(app: Application, private val saved: SavedStateHandle) : And
             }
             // Whatever was stored while the secure storage did not work.
             val kept = photos + arriving
-            if (kept.isNotEmpty()) disk.launch { storage.protectScan(kept) }
+            if (kept.isNotEmpty()) disk.launch {
+                storage.protectDrafts()
+                for (name in kept) {
+                    storage.protectOriginal(name)
+                    yield()  // to a draft that waits to be written
+                }
+            }
         }
         disk.launch { writeDrafts() }
     }
@@ -424,7 +474,7 @@ class ScanViewModel(app: Application, private val saved: SavedStateHandle) : And
         val exists = { key: String -> storage.original(key).isFile }
         val scans = drafts.scans.mapNotNull { Draft.decode(it.draft, exists) }
         val scan = scans.lastOrNull()?.let { newest ->
-            ScanDocument(newest.title, scans.flatMap { it.pages }.distinctBy { it.id })
+            ScanDocument(newest.title, scans.map { it.pages }.reduce(::joinPages))
         }
         val known = scan?.pages.orEmpty().map { it.sourceKey }.toSet()
         var arriving = drafts.scans.flatMap { Draft.arriving(it.draft) }.distinct().filter { it !in known && exists(it) }
@@ -643,28 +693,41 @@ class ScanViewModel(app: Application, private val saved: SavedStateHandle) : And
      */
     private fun writeToUri(uri: Uri, content: () -> InputStream) {
         val resolver = getApplication<Application>().contentResolver
-        // All of it is read once before anything is replaced: a document can be damaged further in.
-        content().use { it.copyTo(NOWHERE) }
         val size = runCatching {
             resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { if (it.moveToFirst() && !it.isNull(0)) it.getLong(0) else null }
         }.getOrNull()
         val before = storage.vault.scratchFile()
         try {
-            val kept = size != null && size > 0 && runCatching {
-                resolver.openInputStream(uri)!!.use { old -> storage.vault.output(before).use { old.copyTo(it) } }
-            }.isSuccess
+            // An old file that can be read but not kept, because the phone is full for example, is not replaced.
+            val old = runCatching { resolver.openInputStream(uri) }.getOrNull()
+            val kept = old?.use { copyUnlessEmpty(it, before) } ?: false
+            var replacing = false
             try {
+                // All of it is read once before anything is replaced: a document can be damaged further in.
+                content().use { it.copyTo(NOWHERE) }
+                replacing = true
                 content().use { replaceAt(uri, it) }
             } catch (t: Throwable) {
                 runCatching {
-                    if (size == 0L) DocumentsContract.deleteDocument(resolver, uri)
-                    else if (kept) storage.vault.input(before).use { replaceAt(uri, it) }
+                    if (kept) { if (replacing) storage.vault.input(before).use { replaceAt(uri, it) } }
+                    else if (size == 0L) DocumentsContract.deleteDocument(resolver, uri)
                 }
                 throw t
             }
         } finally {
             before.delete()
         }
+    }
+
+    /** Encrypted, into [file]. Needs no room on the phone for an empty one: that is a new file, maybe on a memory card. */
+    private fun copyUnlessEmpty(from: InputStream, file: File): Boolean {
+        val first = from.read()
+        if (first < 0) return false
+        storage.vault.output(file).use {
+            it.write(first)
+            from.copyTo(it)
+        }
+        return true
     }
 
     private fun replaceAt(uri: Uri, content: InputStream) {
@@ -676,7 +739,15 @@ class ScanViewModel(app: Application, private val saved: SavedStateHandle) : And
                 runCatching { Os.ftruncate(it.fileDescriptor, 0) }  // impossible, and not needed, for a pipe
                 ParcelFileDescriptor.AutoCloseOutputStream(it)
             } ?: throw IOException("cannot open the file")
-        out.use { content.copyTo(it) }
+        out.use {
+            content.copyTo(it)
+            // In shared storage Android first accepts more than fits, and drops it later. Only this tells.
+            if (it is FileOutputStream) try {
+                Os.fsync(it.fd)
+            } catch (e: ErrnoException) {
+                if (e.errno != OsConstants.EINVAL) throw e  // that one means a pipe to another app
+            }
+        }
     }
 
     // Building a scan ----------------------------------------------------------
@@ -946,10 +1017,9 @@ class ScanViewModel(app: Application, private val saved: SavedStateHandle) : And
         readFrom = null
         corrected = emptySet()
         rereading = null
-        disk.launch { storage.writeOpenText(null) }
         clearCaches()
         revision++
-        saveDraft()
+        store(null)
         dropPhotos()
     }
 
