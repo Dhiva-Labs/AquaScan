@@ -391,6 +391,48 @@ TEST(a_finger_on_the_edge_does_not_bend_the_page) {
     look(-45, {right, left}, -18, "bent the other way, thumbs on both sides", false);
 }
 
+TEST(sides_that_really_bend_are_not_straightened) {
+    // No finger here: a top edge that hangs down a little, a corner that curls
+    // up, and a ridge across the sheet. 768 x 1024 pixels.
+    struct Case {
+        const char* what;
+        float arch, curl, ridge;
+        double corners;
+    };
+    for (const Case& c : {Case{"arched a little", 12, 0, 0, 3}, Case{"arched more", 24, 0, 0, 3}, Case{"curled corner", 0, 40, 0, 30}, Case{"small curl", 0, 15, 0, 13}, Case{"ridge", 0, 0, 16, 3}}) {
+        // Points along the outline, clockwise from the top left corner.
+        std::vector<aq::PointF> ring;
+        const auto bend_in = [](float t) { const float z = std::max(0.0f, t); return z * z; };
+        const auto wave = [&](float t) { const float z = (t - 0.5f) / 0.15f; return c.ridge * std::exp(-z * z); };
+        for (int i = 0; i <= 40; ++i) {
+            const float t = i / 40.0f;
+            ring.push_back({122 + (520 - c.curl) * t, 130 + 4 * c.arch * t * (1 - t) + c.curl * bend_in((520 * t - 440) / 80)});
+        }
+        for (int i = 1; i <= 40; ++i) {
+            const float t = i / 40.0f;
+            ring.push_back({642 - c.curl * bend_in((80 - 740 * t) / 80) + wave(t), 130 + c.curl + (740 - c.curl) * t});
+        }
+        for (int i = 1; i <= 40; ++i) ring.push_back({642 - 13.0f * i, 870});
+        for (int i = 1; i < 40; ++i) ring.push_back({122 + wave(1 - i / 40.0f), 870 - 18.5f * i});
+        const aq::Quad truth{{ring[0], ring[40], ring[80], ring[120]}};
+        aq::Image photo(768, 1024, 3);
+        for (int y = 0; y < 1024; ++y)
+            for (int x = 0; x < 768; ++x) {
+                const bool in = inside(ring, x + 0.5f, y + 0.5f);
+                for (int k = 0; k < 3; ++k) photo.at(x, y, k) = static_cast<uint8_t>((in ? 225 : 100) + rnd(-8, 8));
+            }
+        std::vector<aq::PointF> small(ring);
+        for (aq::PointF& q : small) q = {q.x / 8, q.y / 8};
+        const auto maps = ideal_maps(small, {{small[0], small[40], small[80], small[120]}});
+        aq::PageOutline p = aq::page_from_maps(maps.data(), 1, 768, 1024);
+        CHECK(p.found);
+        aq::refine_outline(photo, maps.data(), &p);
+        std::printf("    %s: bend %.4f, corners off by %.1f\n", c.what, p.bend, worst(p.quad, truth));
+        CHECK_MSG(p.bend > 0.004f, "%s: bend %.4f", c.what, p.bend);
+        CHECK_MSG(worst(p.quad, truth) < c.corners, "%s: corners off by %.1f", c.what, worst(p.quad, truth));
+    }
+}
+
 TEST(page_input_is_normalised_and_transposed) {
     aq::Image img(400, 300, 3);
     for (int y = 0; y < 300; ++y)
