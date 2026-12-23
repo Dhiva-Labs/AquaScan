@@ -28,6 +28,10 @@ python train.py SHARDS RUN --hours 4                  # train on the processor
 python export.py RUN/last.pt pagenet.onnx             # write the model file
 ```
 
+`train.py SHARDS RUN2 --init RUN/last.pt` goes on from an earlier run, with new
+photos for example, and `export.py RUN/last.pt RUN2/last.pt pagenet.onnx` writes
+the average of the weights of both.
+
 `python gen.py DATA 1` draws a sheet of examples to `sheet.jpg`.
 
 `python evaluate.py pagenet.onnx PHOTOS` compares the network with the classic
@@ -42,7 +46,7 @@ two change together.
 | | |
 | --- | --- |
 | SHA-256 | `80c895881d1c9a48e1119b7d595b67c1944f1e5470aa8e142fe5536478caca20` |
-| Photos | 104,500 generated ones, about 2,000 of them for checking only |
+| Photos | 105,500 generated ones, 2,000 of them for checking only |
 | Steps | 44,500 in four runs, each starting from the one before |
 | Weights | the average of those after the second run (24,500 steps) and after the fourth |
 
