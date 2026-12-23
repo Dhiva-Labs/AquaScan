@@ -45,6 +45,10 @@ two change together.
 | Photos | 64,500 generated ones, 1,000 of them for checking only |
 | Steps | 24,500 |
 
+The generator has learned more since: dark and polished tables, large pictures,
+hands of natural size, cables and pens over the edge, washed-out paper. The next
+model will be trained on those photos too.
+
 Results on photos that were never used for training, found with an overlap of
 more than one half:
 
