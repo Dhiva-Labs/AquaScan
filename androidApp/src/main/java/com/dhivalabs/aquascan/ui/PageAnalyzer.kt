@@ -40,7 +40,8 @@ class PageAnalyzer(
         if (now < nextAt) return image.close()
         val plane = image.planes[0]
         val found = runCatching { engine.detect(plane.buffer, image.width, image.height, plane.pixelStride, plane.rowStride) }.getOrNull()
-        val source = ImageProxyTransformFactory().apply { isUsingRotationDegrees = true }.getOutputTransform(image)
+        // The page is found in the frame as it comes from the camera, not turned upright.
+        val source = ImageProxyTransformFactory().getOutputTransform(image)
         image.close()
         val end = SystemClock.uptimeMillis()
         nextAt = end + maxOf(end - now, shortestPause(end))

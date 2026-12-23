@@ -202,6 +202,10 @@ class CaptureGuide(var holdMs: Long) {
     private var otherSince = 0L
     private var provisional = false  // armed only because the page looks different, which a hand over it does too
 
+    // A photo taken by hand before the page was found: one that shows up until then is the page of that photo.
+    private var unseen = false
+    private var unseenUntil = 0L
+
     private var focusSince = 0L
     private var focusedOn: FloatArray? = null
 
@@ -224,6 +228,7 @@ class CaptureGuide(var holdMs: Long) {
         lastFrame = now
         wantsFocus = false
         if (since != 0L && now - since > PAUSE_MS) resumed(now - since)
+        if (unseen && unseenUntil == 0L) unseenUntil = now + SAME_PAGE_MS
         // An unsure result may continue an outline but not start one.
         val wanted = if (outline == null) START_CONFIDENCE else KEEP_CONFIDENCE
         if (found == null || found.confidence < wanted) return miss(now)
@@ -259,6 +264,11 @@ class CaptureGuide(var holdMs: Long) {
         lastSeen = now
         sureness += SURENESS_SHARE * (found.confidence - sureness)
         look = found.look
+        if (unseen && now < unseenUntil) {
+            capturedOutline = ring
+            capturedLook = look
+        }
+        unseen = false
         rearm(now, ring, diagonal)
 
         val whole = found.cut == 0 && (0 until 4).all { c ->
@@ -309,6 +319,8 @@ class CaptureGuide(var holdMs: Long) {
         provisional = false
         capturedOutline = outline?.copyOf()
         capturedLook = if (outline == null) null else look
+        unseen = outline == null
+        unseenUntil = 0
         replaced = false
         replacedSince = 0
         otherSince = 0
@@ -330,7 +342,11 @@ class CaptureGuide(var holdMs: Long) {
         restartHold()
         waitingSince = 0
         status = Status.SEARCHING
-        if (now - lastSeen > FORGET_MS || capturedLook == null) arm()
+        if (unseen) {
+            if (now >= unseenUntil) arm()
+        } else if (now - lastSeen > FORGET_MS || capturedLook == null) {
+            arm()
+        }
         return false
     }
 
@@ -355,6 +371,7 @@ class CaptureGuide(var holdMs: Long) {
         focusedOn = null
         focusSince = 0
         lastSeen += gap
+        if (unseenUntil != 0L) unseenUntil += gap
         status = Status.SEARCHING
     }
 
@@ -428,6 +445,7 @@ class CaptureGuide(var holdMs: Long) {
         if (!armed || provisional) focusedOn = null
         armed = true
         provisional = false
+        unseen = false
         capturedLook = null
         capturedOutline = null
     }
@@ -461,6 +479,7 @@ class CaptureGuide(var holdMs: Long) {
         private const val SURENESS_SHARE = 0.3f
         private const val MISSING_MS = 450L
         private const val FORGET_MS = 1500L
+        private const val SAME_PAGE_MS = 2000L
         private const val PAUSE_MS = 1000L
         private const val MIN_FRAMES = 4
         private const val FOCUS_MS = 900L
