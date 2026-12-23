@@ -25,6 +25,9 @@ interface CloudSync {
     /** Uploads (or re-checks) one document now. */
     fun upload(file: File)
 
+    /** The document stays on the phone after all, unless its upload is complete. */
+    fun cancel(file: File)
+
     /** The local copy was deleted. Its cloud copy stays where it is. */
     fun forget(file: File)
 
@@ -39,7 +42,7 @@ interface CloudSync {
     @Composable
     fun statusText(file: File): String?
 
-    /** The menu label for uploading one document. */
+    /** What a document's menu offers, [upload], [cancel] or both, each with its label. */
     @Composable
-    fun uploadActionText(): String
+    fun menu(file: File): List<Pair<String, () -> Unit>>
 }

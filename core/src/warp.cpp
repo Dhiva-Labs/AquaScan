@@ -251,15 +251,18 @@ bool warp_with_mesh(const ImageView& src, const WarpMesh& mesh, const MutableVie
 
     // Average shrink factor, from the area the mesh covers in the photo.
     double area = 0;
+    double cells = 0;
     for (int j = 0; j + 1 < mesh.rows; ++j)
         for (int i = 0; i + 1 < mesh.cols; ++i) {
+            // Cells that reach past the page's edge can lie near the horizon and say nothing about its scale.
+            if ((j && (j + 1) * mesh.step > mesh.out_height) || (i && (i + 1) * mesh.step > mesh.out_width)) continue;
+            cells += static_cast<double>(mesh.step) * mesh.step;
             const PointF& a = mesh.node[static_cast<size_t>(j) * mesh.cols + i];
             const PointF& b = mesh.node[static_cast<size_t>(j) * mesh.cols + i + 1];
             const PointF& c = mesh.node[static_cast<size_t>(j + 1) * mesh.cols + i];
             const double cell = std::fabs(static_cast<double>(b.x - a.x) * (c.y - a.y) - static_cast<double>(b.y - a.y) * (c.x - a.x));
             if (cell < 1e9) area += cell;
         }
-    const double cells = static_cast<double>(mesh.cols - 1) * (mesh.rows - 1) * mesh.step * mesh.step;
     const double shrink = std::sqrt(std::max(1e-9, area / cells));
     const int k = std::clamp(static_cast<int>(std::lround(shrink)), 1, 16);  // k x k samples per output pixel
 

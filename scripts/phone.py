@@ -108,6 +108,36 @@ def camera_is_open(package: str) -> bool:
     return package in clients.partition("Allowed user IDs")[0]
 
 
+def close_keyboard() -> bool:
+    """
+    True when it was open. On a fresh emulator with Android 8 it shows a tip in
+    a bubble above its keys, which takes the taps for the buttons below it.
+    """
+    def is_open() -> bool:
+        return "mInputShown=true" in adb("shell", "dumpsys input_method", ok=False)
+
+    if not is_open():
+        return False
+    adb("shell", "input keyevent KEYCODE_BACK")
+    end = time.time() + 15
+    while is_open() and time.time() < end:
+        time.sleep(1)
+    time.sleep(2)  # what it covered moves down
+    return True
+
+
+def touch(x: int, y: int) -> None:
+    """
+    With a finger on the emulator's own screen. The taps of "input" do not say
+    what they are made with, and the list of files of Android 11 ignores those.
+    """
+    for pressed in (1, 0):
+        answer = adb("emu", f"event mouse {x} {y} 0 {pressed}")
+        if "KO" in answer:
+            raise Failed(f"the emulator takes no touch: {answer.strip()}")
+        time.sleep(0.1)
+
+
 def tile(xml: str, attempt: int = 0) -> tuple[int, int] | None:
     """
     Where to tap for the picture, in the system's photo picker or the list of

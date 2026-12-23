@@ -4,6 +4,7 @@ package com.dhivalabs.aquascan.data
 import android.content.ContentProviderClient
 import android.content.Context
 import android.net.Uri
+import android.os.DeadObjectException
 import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
@@ -18,7 +19,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 
-/** A file the user picked to save to, in shared storage or in another app. [vault] keeps its old content meanwhile. */
+/** A file the user picked, in shared storage or in another app. [vault] keeps its old content while it is replaced. */
 class PickedFile(context: Context, private val uri: Uri, private val vault: Vault) {
     private val resolver = context.contentResolver
 
@@ -47,6 +48,15 @@ class PickedFile(context: Context, private val uri: Uri, private val vault: Vaul
             }
         } finally {
             before.delete()
+        }
+    }
+
+    /** Hands [use] what is in the file. */
+    fun <T> read(use: (InputStream) -> T): T = provider { p ->
+        val input = p.openTypedAssetFileDescriptor(uri, "*/*", null)?.createInputStream() ?: throw IOException("cannot open the file")
+        input.use(use).also {
+            // When that app ends half way, this looks like the end of the file.
+            runCatching { p.getType(uri) }.onFailure { if (it is DeadObjectException) throw IOException("only a part of the file came", it) }
         }
     }
 

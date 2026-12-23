@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package com.dhivalabs.aquascan.ui
 
+import android.os.Build
 import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -20,6 +20,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.scrollBy
@@ -143,7 +144,7 @@ fun ReviewScreen(vm: ScanViewModel) {
     val pickImages = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { uris ->
         vm.importUris(uris)
     }
-    val import = { pickImages.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+    val import = { pickImages.openPhotos(vm) }
     val selecting = selected.isNotEmpty()
     val short = isShortWindow()
     val largeText = isLargeText()
@@ -681,7 +682,10 @@ private fun ExportSheet(
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Row(verticalAlignment = Alignment.Bottom) {
-                Text(stringResource(R.string.export_title), style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
+                // Before Android 9 a new window gives the focus to the first thing that takes it. That
+                // must not be the name, or the keyboard opens by itself and covers half of the options.
+                val first = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) Modifier.focusable() else Modifier
+                Text(stringResource(R.string.export_title), style = MaterialTheme.typography.headlineSmall, modifier = first.weight(1f))
                 Text(
                     pluralStringResource(R.plurals.page_count, vm.document.size, vm.document.size),
                     style = MaterialTheme.typography.labelLarge,

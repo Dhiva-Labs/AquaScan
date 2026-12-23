@@ -63,6 +63,7 @@
     <string name="delete_confirm_text">"%1$s" will be removed from AquaScan.</string>
     <string name="cancel">Cancel</string>
     <string name="no_pdf_viewer">No app found to open PDFs.</string>
+    <string name="no_file_picker">No app found to choose files with.</string>
     <string name="saved_to_device">Saved.</string>
 
     <!-- Camera -->

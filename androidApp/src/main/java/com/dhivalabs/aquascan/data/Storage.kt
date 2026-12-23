@@ -31,6 +31,9 @@ class Storage(context: Context) {
     /** Reads and writes originals, documents and anything else worth protecting. */
     val vault = Vault(KeyRing(File(root, "vault"), KeystoreBox("aquascan-library-")), File(root, "scratch"))
 
+    /** Where the camera library writes a photo, readable, before it hands it over. */
+    private val camera = File(context.cacheDir, "camera")
+
     /** Photos being taken, imported or processed: not in a scan yet, but not garbage either. */
     private val arriving: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
@@ -40,7 +43,16 @@ class Storage(context: Context) {
     init {
         // Nothing is being written yet, so this is all left over from a run that was cut short.
         vault.clearScratch()
-        context.cacheDir.listFiles { f -> f.name.startsWith("CameraX") }?.forEach { it.delete() }
+        // Its files have several names, and earlier versions had them next to the folder.
+        System.setProperty("java.io.tmpdir", camera.path)
+        clearCamera()
+        context.cacheDir.listFiles { f -> f.name.startsWith("CameraX") || f.name.startsWith("temp") }?.forEach { it.delete() }
+    }
+
+    /** Deletes what the camera library left behind, which it does when it fails. Not while a photo is being taken. */
+    fun clearCamera() {
+        camera.mkdirs()
+        camera.listFiles()?.forEach { it.delete() }
     }
 
     /** Whether a document may be waiting on the phone without encryption. */
@@ -67,7 +79,10 @@ class Storage(context: Context) {
      * A file for a new photo; write it with [vault]. It is safe from
      * [cleanLeftovers] until [settled] or [dropOriginal] is called.
      */
-    fun newOriginal(): File = File(originals, "${UUID.randomUUID()}.jpg").also { arriving += it.name }
+    fun newOriginal(): File {
+        camera.mkdirs()  // "Clear cache" in the system's settings takes it away
+        return File(originals, "${UUID.randomUUID()}.jpg").also { arriving += it.name }
+    }
 
     fun original(key: String): File = File(originals, key)
 

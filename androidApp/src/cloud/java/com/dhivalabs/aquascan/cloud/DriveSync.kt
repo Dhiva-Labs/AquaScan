@@ -56,6 +56,8 @@ internal data class Entry(
     val attempts: Int = 0,
     /** The most bytes Google ever confirmed, over all sessions: only more than that counts as getting on. */
     val confirmed: Long = 0,
+    /** Taken back by the user, and shown no more. It stays for its session: Google may have the whole file already. */
+    val cancelled: Boolean = false,
 )
 
 /**
@@ -82,7 +84,7 @@ class DriveSync internal constructor(
     private val serial = Dispatchers.IO.limitedParallelism(1)
     private val entries = MutableStateFlow<Map<String, Entry>>(emptyMap())
     override val states: StateFlow<Map<String, UploadState>> =
-        entries.map { m -> m.mapValues { it.value.state } }.stateIn(scope, SharingStarted.Eagerly, emptyMap())
+        entries.map { m -> m.filterValues { !it.cancelled }.mapValues { it.value.state } }.stateIn(scope, SharingStarted.Eagerly, emptyMap())
 
     /** Shown in settings. */
     internal val connected = MutableStateFlow(auth.signedIn)
@@ -140,11 +142,17 @@ class DriveSync internal constructor(
         later { change { m -> m + (file.name to queued(m[file.name], modified)) } }
     }
 
+    override fun cancel(file: File) = later {
+        val e = entries.value[file.name] ?: return@later
+        stop(e.id)
+        change { m -> m + (file.name to cancelled(e)) }
+    }
+
     private fun queued(old: Entry?, modified: Long): Entry = when {
         old == null || !sameSave(old.modified, modified) -> newEntry(modified, auto = false)
         old.state == UploadState.Uploading -> old.copy(auto = false)
         // The Drive id and the session stay: a copy that is there already, or partly, is not sent again.
-        else -> old.copy(state = UploadState.Queued, auto = false, error = null, retryAt = 0, attempts = 0)
+        else -> old.copy(state = UploadState.Queued, auto = false, error = null, retryAt = 0, attempts = 0, cancelled = false)
     }
 
     private fun newEntry(modified: Long, auto: Boolean) = Entry(UUID.randomUUID().toString(), UploadState.Queued, modified, auto)
@@ -174,15 +182,29 @@ class DriveSync internal constructor(
     override fun TopBarAction() = DriveTopBarAction(this)
 
     @Composable
-    override fun statusText(file: File): String? {
+    private fun entryOf(file: File): Entry? {
         val all by entries.collectAsState()
+        return all[file.name]?.takeIf { !it.cancelled && sameSave(it.modified, file.lastModified()) }
+    }
+
+    @Composable
+    override fun statusText(file: File): String? {
         val on by connected.collectAsState()
-        val e = all[file.name]?.takeIf { sameSave(it.modified, file.lastModified()) }
+        val e = entryOf(file)
         return uploadLabel(e?.state, e?.error, on)
     }
 
     @Composable
-    override fun uploadActionText(): String = stringResource(R.string.drive_upload)
+    override fun menu(file: File): List<Pair<String, () -> Unit>> {
+        val state = entryOf(file)?.state
+        val upload = stringResource(R.string.drive_upload) to { upload(file) }
+        val cancel = stringResource(R.string.drive_cancel_upload) to { cancel(file) }
+        return when (state) {
+            null, UploadState.Uploaded -> listOf(upload)
+            UploadState.Queued, UploadState.Uploading -> listOf(cancel)
+            UploadState.Failed -> listOf(upload, cancel)
+        }
+    }
 
     // Settings ------------------------------------------------------------------
 
@@ -196,6 +218,17 @@ class DriveSync internal constructor(
             change { m -> m.filterValues { it.id !in drop } }
         }
     }
+
+    /** Nothing that waits for a sign-in is uploaded after it. */
+    internal fun cancelWaiting() = later {
+        // The sign-in can have come back since the tap.
+        stop(running?.first)
+        change { m -> m.mapValues { (_, e) -> cancelled(e) } }
+        endLocked()
+    }
+
+    /** What waits in records that do not open now is not uploaded either. */
+    private fun endLocked() = lockedFiles().forEach { if (it.name.endsWith(ASKED) || !it.mark(ENDED)) it.delete() }
 
     /** Queues every document; those that are in Drive already are only checked. */
     internal fun uploadAll() = later {
@@ -303,7 +336,7 @@ class DriveSync internal constructor(
                     // they were about to be checked, so connecting the same account again
                     // does not upload twice.
                     change(::inDrive)
-                    lockedFiles().forEach { if (it.name.endsWith(ASKED) || !it.mark(ENDED)) it.delete() }
+                    endLocked()
                 }
                 if (refresh == null || !auth.revoke(refresh)) {
                     lastError.value = "Disconnected on this phone, but Google could not be told. " +
@@ -316,13 +349,18 @@ class DriveSync internal constructor(
     }
 
     private fun inDrive(m: Map<String, Entry>): Map<String, Entry> =
-        m.filterValues { it.state == UploadState.Uploaded || it.driveId != null }.mapValues { (_, e) ->
-            e.copy(state = UploadState.Uploaded, session = null, error = null, retryAt = 0, attempts = 0)
-        }
+        m.filterValues { it.state == UploadState.Uploaded || it.driveId != null }.mapValues { (_, e) -> uploaded(e) }
+
+    private fun uploaded(e: Entry) = e.copy(state = UploadState.Uploaded, session = null, error = null, retryAt = 0, attempts = 0)
+
+    /** With a new id, so that nothing under way can take it up again. */
+    private fun cancelled(e: Entry) =
+        if (e.state == UploadState.Uploaded || e.driveId != null) uploaded(e)
+        else e.copy(id = UUID.randomUUID().toString(), state = UploadState.Failed, error = null, retryAt = 0, attempts = 0, cancelled = true)
 
     /** What the user picked and is not in Drive yet, without anything that belongs to an account. */
     private fun asked(m: Map<String, Entry>): Map<String, Entry> =
-        m.filterValues { !it.auto && it.state != UploadState.Uploaded }.mapValues { (_, e) ->
+        m.filterValues { !it.auto && !it.cancelled && it.state != UploadState.Uploaded }.mapValues { (_, e) ->
             e.copy(state = UploadState.Queued, session = null, driveId = null, error = null, retryAt = 0, attempts = 0, confirmed = 0)
         }
 
@@ -586,13 +624,14 @@ class DriveSync internal constructor(
                 retryAt = o.optLong("retryAt"),
                 attempts = o.optInt("attempts"),
                 confirmed = o.optLong("confirmed"),
+                cancelled = o.optBoolean("cancelled"),
             )
             when (state) {
                 UploadState.Uploaded, UploadState.Queued -> e
                 // Interrupted by the app closing: goes on where it was.
                 UploadState.Uploading -> e.copy(state = UploadState.Queued, retryAt = 0)
                 // A new start is a new chance.
-                UploadState.Failed -> e.copy(attempts = 0, retryAt = 1)
+                UploadState.Failed -> if (e.cancelled) e else e.copy(attempts = 0, retryAt = 1)
             }
         }
 
@@ -609,7 +648,7 @@ class DriveSync internal constructor(
                 JSONObject().put("id", e.id).put("state", e.state.name).put("modified", e.modified).put("auto", e.auto)
                     .put("size", e.size).put("md5", e.md5).put("session", e.session ?: "").put("driveId", e.driveId ?: "")
                     .put("error", e.error ?: "").put("retryAt", e.retryAt).put("attempts", e.attempts)
-                    .put("confirmed", e.confirmed),
+                    .put("confirmed", e.confirmed).put("cancelled", e.cancelled),
             )
         }
         val saved = runCatching {

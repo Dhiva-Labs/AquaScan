@@ -109,7 +109,7 @@ fun TextScreen(vm: ScanViewModel) {
                             ctx.startActivity(Intent.createChooser(send, null))
                         }
                     }, enabled = hasText) { Text(stringResource(R.string.action_share)) }
-                    OutlinedButton(onClick = { saveTxt.launch(vm.document.title + ".txt") }, enabled = hasText) {
+                    OutlinedButton(onClick = { saveTxt.open(vm.document.title + ".txt", vm) }, enabled = hasText) {
                         Text(stringResource(R.string.action_save_txt))
                     }
                 }
