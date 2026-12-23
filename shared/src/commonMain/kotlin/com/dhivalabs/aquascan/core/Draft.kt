@@ -29,6 +29,9 @@ object Draft {
         for (key in arriving) append("photo ").append(key).append('\n')
     }
 
+    /** Whether [text] is a draft at all, in the form this version writes. */
+    fun isDraft(text: String): Boolean = text.lineSequence().first() == HEADER
+
     /**
      * Reads what [encode] wrote. Pages whose line is damaged or whose original
      * [exists] no longer are left out, so one bad page never costs the rest. A
@@ -36,11 +39,10 @@ object Draft {
      * Null when this is not a draft or no page is left.
      */
     fun decode(text: String, exists: (sourceKey: String) -> Boolean = { true }): ScanDocument? {
-        val lines = text.lineSequence().iterator()
-        if (!lines.hasNext() || lines.next() != HEADER) return null
+        if (!isDraft(text)) return null
         var title = ""
         val pages = LinkedHashMap<String, Page>()
-        for (line in lines) {
+        for (line in text.lineSequence()) {
             if (line.startsWith("title ")) title = line.removePrefix("title ")
             else if (line.startsWith("page ")) readPage(line)?.takeIf { exists(it.sourceKey) }?.let { pages[it.id] = it }
         }
@@ -49,7 +51,7 @@ object Draft {
 
     /** The photos that were stored but had not become pages when the draft was written. */
     fun arriving(text: String): List<String> =
-        if (text.lineSequence().first() != HEADER) emptyList()
+        if (!isDraft(text)) emptyList()
         else text.lineSequence().filter { it.startsWith("photo ") }.map { it.removePrefix("photo ") }.filter { it.isNotEmpty() }.distinct().toList()
 
     private fun readPage(line: String): Page? {

@@ -38,6 +38,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.dhivalabs.aquascan.R
+import com.dhivalabs.aquascan.ui.NoAutofill
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -65,6 +66,7 @@ private fun DriveDialog(sync: DriveSync, close: () -> Unit) {
         onDismissRequest = close,
         title = { Text(stringResource(R.string.drive_title)) },
         text = {
+            NoAutofill()
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (!connected) {
                     Text(stringResource(R.string.drive_intro))

@@ -5,12 +5,14 @@
 Usage: smoke-test.py app.apk...
 
 For each APK: installs it on its own, opens the settings (and the Google Drive
-dialog in the cloud build), scans a page, reads its text and saves it as a PDF.
+dialog in the cloud build), scans a page, imports a picture with words on it,
+reads them, copies and pastes one, saves both pages as a PDF, and puts that on
+the device's shared storage.
 Fails when a step is not reached, when the app crashed or restarted, or when
 its windows can be recorded. This is the only test of the optimised builds, in
 which a missing class or native method shows only when it is used. The emulator's
-camera sees a room without any text, so how well text is read is not tested here.
-The screens it saw are kept in smoke/.
+camera sees a room without any text, and the picture is an easy one, so how well
+text is read is not tested here. The screens it saw are kept in smoke/.
 """
 import pathlib
 import re
@@ -18,19 +20,9 @@ import subprocess
 import sys
 import time
 
+from phone import WORDS, Failed, adb, camera_is_open, has_camera, only_on_an_emulator, put_picture, tile
+
 OUT = pathlib.Path("smoke")
-
-
-class Failed(Exception):
-    pass
-
-
-def adb(*args: str, ok: bool = True) -> str:
-    p = subprocess.run(["adb", *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=180)
-    text = p.stdout.decode(errors="replace")
-    if ok and p.returncode:
-        raise Failed(f"adb {' '.join(args)}: {text.strip()[-500:]}")
-    return text
 
 
 def places(xml: str) -> str:
@@ -49,10 +41,11 @@ class Walk:
         self.cloud = "-cloud-" in self.name
         self.package = "com.dhivalabs.aquascan" + (".beta" if self.name.endswith("-beta") else "")
         self.shots = 0
+        self.answer = ""  # what the tool said that reads the screen
 
     def screen(self) -> str:
         for _ in range(3):
-            adb("shell", "rm -f /sdcard/ui.xml; uiautomator dump /sdcard/ui.xml", ok=False)
+            self.answer = adb("shell", "rm -f /sdcard/ui.xml; uiautomator dump /sdcard/ui.xml 2>&1", ok=False).strip()
             xml = adb("exec-out", "cat /sdcard/ui.xml", ok=False)
             if "<node" in xml:
                 return xml
@@ -62,15 +55,18 @@ class Walk:
     def see(self, label: str, wait: float = 30) -> str:
         """Waits until [label], a regular expression, is on the screen, and keeps that screen."""
         end = time.time() + wait
+        before: list[str] = []
         while True:
             xml = self.screen()
+            before += [x for x in places(xml).splitlines() if x not in before]
             if re.search(pattern(label), xml):
                 self.shots += 1
                 (OUT / f"{self.name}-{self.shots:02}.xml").write_text(xml)
                 return xml
             if time.time() > end:
                 (OUT / f"{self.name}-failed.xml").write_text(xml)
-                raise Failed(f'"{label}" is not on the screen. There is:\n{places(xml)}')
+                gone = "\n".join(x for x in before if x not in places(xml))
+                raise Failed(f'"{label}" is not on the screen. There is:\n{places(xml) or self.answer}\nBefore that:\n{gone}')
             time.sleep(1)
 
     def middle(self, label: str, wait: float = 30) -> tuple[int, int]:
@@ -93,6 +89,67 @@ class Walk:
             adb("shell", f"input swipe {x} {y - 30} 10 {y - 30} 600")
             time.sleep(1)
 
+    def import_picture(self, button: str, pages: str) -> None:
+        self.tap(button)
+        end = time.time() + 60
+        while not tile(xml := self.screen()):
+            if time.time() > end:
+                raise Failed(f"the picture is not offered. There is:\n{places(xml)}")
+            time.sleep(1)
+        # A tap while the list is still being filled does nothing.
+        confirm = r"Add \(1\)|Add|Done|Open|OPEN|Select|SELECT"
+        attempt, seen = 0, [places(xml)]
+        while place := tile(xml, attempt):
+            if time.time() > end + 60:
+                raise Failed("the picture cannot be chosen. After each tap there was:\n" + "\n--\n".join(seen))
+            if re.search(pattern(confirm), xml):
+                self.tap(confirm)
+            else:
+                adb("shell", "input tap {} {}".format(*place))
+                attempt += 1
+            time.sleep(2)
+            xml = self.screen() or xml
+            if places(xml) not in seen:
+                seen.append(places(xml))
+        self.see(pages, 60)
+
+    def copy_a_word(self) -> None:
+        """With the text field's own menu and keys, which other clipboard code answers than the Copy button."""
+        words = rf"[^\"]*(?:{'|'.join(w for line in WORDS for w in line.split() if len(w) > 3)})[^\"]*"
+        field = next(n for n in re.findall(r"<node [^>]*>", self.see(words)) if re.search(pattern(words), n))
+        x0, y0, _, y1 = map(int, re.search(r'bounds="\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]"', field).groups())
+        x, y = x0 + 60, (y0 + y1) // 2
+        adb("shell", f"input swipe {x} {y} {x} {y} 1200")  # a long press
+        time.sleep(2)
+        for key in ("KEYCODE_COPY", "KEYCODE_PASTE", "KEYCODE_PASTE"):
+            adb("shell", f"input keyevent {key}")
+            time.sleep(1)
+        try:
+            self.see(r'[^"]*([A-Z]{3,})\1[^"]*')
+        except Failed:
+            if self.screen():
+                raise
+            print(f"{self.name}: the screen cannot be read after pasting: {self.answer}", flush=True)
+
+    def save_to_device(self) -> None:
+        """Through the system's own screen for it. The file must be a whole PDF."""
+        def pdfs() -> set[str]:
+            return {f for f in adb("shell", "find /sdcard/ -name '*.pdf'", ok=False).splitlines() if f.startswith("/") and f.endswith(".pdf")}
+        before = pdfs()
+        self.tap("More")
+        self.tap("Save to device")
+        self.tap("SAVE|Save", 60)
+        end = time.time() + 60
+        while True:
+            for file in pdfs() - before:
+                data = subprocess.run(["adb", "exec-out", f"cat '{file}'"], capture_output=True, timeout=60).stdout
+                if data.startswith(b"%PDF-") and b"%%EOF" in data[-32:]:
+                    self.see("1 document")
+                    return
+            if time.time() > end:
+                raise Failed(f"the PDF is not on the device. New there: {pdfs() - before}")
+            time.sleep(1)
+
     def back(self) -> None:
         adb("shell", "input keyevent KEYCODE_BACK")
 
@@ -103,13 +160,18 @@ class Walk:
         """Every window of the app must keep its content out of screenshots."""
         dump = adb("shell", "dumpsys window windows")
         windows = [w for w in re.split(r"\n  Window #\d+ ", dump) if re.match(rf"Window\{{\S+ \S+ {re.escape(self.package)}/", w)]
-        if not windows or not all(re.search(r"\bSECURE\b", w) for w in windows):
+        # Before Android 9 the flags are listed as a number.
+        numbers = [re.search(r"\bfl=#([0-9a-f]+)", w) for w in windows]
+        if not windows or not all(int(n[1], 16) & 0x2000 if n else re.search(r"\bSECURE\b", w) for w, n in zip(windows, numbers)):
             raise Failed(f"a window of the app can be recorded: {[w[:300] for w in windows]}")
 
     def run(self, apk: str) -> None:
         # Both flavors share an id: nothing of the build before may be left to test by mistake.
         for package in ("com.dhivalabs.aquascan", "com.dhivalabs.aquascan.beta"):
             adb("uninstall", package, ok=False)
+        # The list of files opens where the build before saved its PDF, and there is no picture there.
+        for package in ("com.android.documentsui", "com.google.android.documentsui"):
+            adb("shell", f"pm clear {package}", ok=False)
         adb("logcat", "-b", "all", "-c", ok=False)
         adb("install", "-g", apk)
         adb("shell", f"am start -W -n {self.package}/com.dhivalabs.aquascan.MainActivity")
@@ -123,7 +185,8 @@ class Walk:
             # The link at the end of the sign-in page comes back to this very dialog.
             adb("shell", "input keyevent KEYCODE_HOME")
             time.sleep(2)
-            adb("shell", "am start -W -a android.intent.action.VIEW -c android.intent.category.BROWSABLE "
+            # Without -W, which on Android 8 waits forever for an app that is open already.
+            adb("shell", "am start -a android.intent.action.VIEW -c android.intent.category.BROWSABLE "
                 f"-d {self.package}://drive-connected {self.package}")
             self.see("Google Drive")
             self.not_recordable()
@@ -136,30 +199,43 @@ class Walk:
         self.tap("System")
         self.back()
 
-        # The emulator's camera shows a room; the camera permission was given by "install -g".
-        self.tap("Scan")
-        # The button is there before the camera is, and a photo taken that early fails.
-        end = time.time() + 60
-        while self.package not in adb("shell", "dumpsys media.camera", ok=False).partition("Active Camera Clients")[2].partition("Allowed user IDs")[0]:
-            if time.time() > end:
-                raise Failed("the camera does not open")
-            time.sleep(1)
-        self.tap("Capture", 60)
-        self.tap("Review 1 page", 60)
-        self.see("Save PDF", 60)
+        # Without a camera, the first page is a picture, too.
+        if has_camera():
+            # It shows a room; the camera permission was given by "install -g".
+            self.tap("Scan")
+            # The button is there before the camera is, and a photo taken that early fails.
+            end = time.time() + 60
+            while not camera_is_open(self.package):
+                if time.time() > end:
+                    raise Failed("the camera does not open")
+                time.sleep(1)
+            self.tap("Capture", 60)
+            self.tap("Review 1 page", 60)
+            self.see("1 page", 60)
+        else:
+            self.import_picture("Import photos", "1 page")
+        # On a small screen, only the first page itself shows.
+        self.import_picture("Import", "2 pages")
         # Text recognition, with its library and models: an error leaves the review open.
         self.scroll_to("Copy text", "Import|Rotate|Crop")
         self.tap("Copy text")
         self.see("Save .txt", 180)
-        self.back()
+        self.copy_a_word()
+        # The first one may only close the keyboard.
+        for _ in range(3):
+            self.back()
+            time.sleep(1)
+            if (xml := self.screen()) and not re.search(pattern("Save .txt"), xml):
+                break
         self.tap("Save PDF")
         self.see("Page size")
         self.not_recordable()
         self.tap("Save PDF")
         self.see("1 document", 180)
-        # Listed with its page, so the PDF reader could open it. That line may be below the edge of the screen.
+        # Listed with its pages, so the PDF reader could open it. That line may be below the edge of the screen.
         adb("shell", "input swipe 160 450 160 200 600")
-        self.see(r"1 page.{1,6}· .*")
+        self.see(r"2 pages.{1,6}· .*")
+        self.save_to_device()
 
         crashes = adb("logcat", "-b", "crash", "-d", ok=False)
         if self.package in crashes:
@@ -171,9 +247,15 @@ class Walk:
 def main() -> None:
     if len(sys.argv) < 2:
         sys.exit(__doc__)
+    only_on_an_emulator()
     OUT.mkdir(exist_ok=True)
+    # The storage test needs root, but the system does not know root as a user of its photos.
+    adb("unroot", ok=False)
+    time.sleep(3)
+    adb("wait-for-device")
     # With buttons instead of gestures, the system leaves the swipes at the edges to the app.
     adb("shell", "cmd overlay enable com.android.internal.systemui.navbar.threebutton", ok=False)
+    put_picture()
     failed = 0
     for apk in sys.argv[1:]:
         walk = Walk(apk)
@@ -183,7 +265,11 @@ def main() -> None:
         except (Failed, subprocess.TimeoutExpired) as e:
             failed += 1
             print(f"::error title=Smoke test::{walk.name}: {str(e).splitlines()[0]}\n{e}", flush=True)
-            (OUT / f"{walk.name}-log.txt").write_text(adb("logcat", "-d", ok=False))
+            log = adb("logcat", "-d", ok=False)
+            (OUT / f"{walk.name}-log.txt").write_text(log)
+            pid = walk.pid()
+            lines = [x[:300] for x in log.splitlines() if re.match(rf"\S+ \S+ +{pid or '-'} +\d+ [IWEF] ", x) or "ActivityManager: Process " in x]
+            print("\n".join([f"--- log of the app (process {pid or 'gone'})", *lines[-80:]]), flush=True)
     sys.exit(1 if failed else 0)
 
 

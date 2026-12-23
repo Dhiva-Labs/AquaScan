@@ -122,10 +122,12 @@ void PdfWriter::printf_out(const char* fmt, ...) {
     va_start(ap, fmt);
     const int n = std::vsnprintf(buf, sizeof buf, fmt, ap);
     va_end(ap);
-    if (n <= 0) return;
-    const size_t len = std::min(static_cast<size_t>(n), sizeof buf - 1);
-    std::fwrite(buf, 1, len, f_);
-    pos_ += static_cast<long long>(len);
+    if (n < 0 || static_cast<size_t>(n) >= sizeof buf) {
+        incomplete_ = true;
+        return;
+    }
+    std::fwrite(buf, 1, static_cast<size_t>(n), f_);
+    pos_ += n;
 }
 
 int PdfWriter::new_object() {
@@ -167,10 +169,12 @@ bool PdfWriter::start(std::FILE* f, const PdfOptions& opt) {
     offsets_.assign(1, 0);  // object 0 is the free-list head
     page_ids_.clear();
     error_.clear();
+    incomplete_ = false;
     catalog_id_ = new_object();
     pages_id_ = new_object();
-    // Binary marker line tells tools the file holds binary data.
-    printf_out("%%PDF-1.7\n%%\xE2\xE3\xCF\xD3\n");
+    // Binary marker line tells tools the file holds binary data. Not with
+    // printf: that of Android 8 gives up on a format that is not UTF-8.
+    write_raw("%PDF-1.7\n%\xE2\xE3\xCF\xD3\n");
     return true;
 }
 
@@ -360,7 +364,7 @@ bool PdfWriter::add_page(const Image& img, const PageSize& size, const std::vect
     if (font_id) printf_out(" /Font << /F0 %d 0 R >>", font_id);
     printf_out(" >> /Contents %d 0 R >>\nendobj\n", content_id);
     page_ids_.push_back(page_id);
-    if (std::ferror(f_)) return fail("write error");
+    if (std::ferror(f_) || incomplete_) return fail("write error");
     return true;
 }
 
@@ -402,7 +406,7 @@ bool PdfWriter::close() {
     // The last bytes reach the disk only in fclose, so a full disk can show up
     // there for the first time. Missing it would leave a cut-off PDF that
     // looks saved.
-    bool err = std::ferror(f_) != 0;
+    bool err = std::ferror(f_) != 0 || incomplete_;
     if (std::fclose(f_) != 0) err = true;
     f_ = nullptr;
     if (err) return fail("write error");

@@ -14,6 +14,7 @@ import androidx.exifinterface.media.ExifInterface
 import com.dhivalabs.aquascan.AquaScanApp
 import com.dhivalabs.aquascan.core.ScanEngine
 import com.dhivalabs.aquascan.core.ScanImage
+import com.dhivalabs.aquascan.core.vault.DamagedFileException
 import java.io.File
 import java.io.IOException
 import kotlin.math.min
@@ -59,11 +60,11 @@ object Images {
         }
     }
 
-    /** Null when the photo is missing or damaged. */
+    /** Null when the photo is missing or damaged. Throws when it only cannot be opened now. */
     private fun read(file: File): Source? = try {
         Source(AquaScanApp.storage.vault.read(file))
-    } catch (_: IOException) {
-        null
+    } catch (e: IOException) {
+        if (e is DamagedFileException || !file.exists()) null else throw e
     }
 
     /** Upright size of the original (after EXIF rotation) without decoding it; 0 x 0 when it cannot be read. */
@@ -75,7 +76,8 @@ object Images {
     /**
      * Decodes [file] upright as RGB with at most [maxPixels] pixels, or
      * null when it is not a readable photo. When memory runs out the photo
-     * is decoded at half the size instead.
+     * is decoded at half the size instead. Throws when the file cannot be
+     * opened now, for example because the secure storage does not answer.
      */
     @Suppress("UNUSED_PARAMETER")
     fun decode(file: File, maxPixels: Long, engine: ScanEngine): Decoded? {
@@ -177,11 +179,15 @@ object Images {
         return if (turns % 2 == 1) ScanImage(h, w, 3, dst) else ScanImage(w, h, 3, dst)
     }
 
+    /**
+     * Front cameras mark a selfie as mirrored, to show it as a mirror would.
+     * That is left out: it would turn the text on a page round.
+     */
     private fun exifQuarterTurns(bytes: ByteArray): Int = try {
         when (ExifInterface(bytes.inputStream()).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
-            ExifInterface.ORIENTATION_ROTATE_90 -> 1
-            ExifInterface.ORIENTATION_ROTATE_180 -> 2
-            ExifInterface.ORIENTATION_ROTATE_270 -> 3
+            ExifInterface.ORIENTATION_ROTATE_90, ExifInterface.ORIENTATION_TRANSPOSE -> 1
+            ExifInterface.ORIENTATION_ROTATE_180, ExifInterface.ORIENTATION_FLIP_VERTICAL -> 2
+            ExifInterface.ORIENTATION_ROTATE_270, ExifInterface.ORIENTATION_TRANSVERSE -> 3
             else -> 0
         }
     } catch (_: Exception) {

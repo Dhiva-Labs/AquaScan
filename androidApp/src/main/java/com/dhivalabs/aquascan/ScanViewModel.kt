@@ -9,8 +9,6 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
-import android.provider.DocumentsContract
-import android.provider.OpenableColumns
 import android.util.Log
 import android.util.LruCache
 import androidx.compose.runtime.getValue
@@ -38,6 +36,7 @@ import com.dhivalabs.aquascan.core.ocr.OcrLanguage
 import com.dhivalabs.aquascan.data.Decoded
 import com.dhivalabs.aquascan.data.Images
 import com.dhivalabs.aquascan.data.Ocr
+import com.dhivalabs.aquascan.data.PickedFile
 import com.dhivalabs.aquascan.data.Storage
 import com.dhivalabs.aquascan.data.toBitmap
 import java.io.File
@@ -48,26 +47,33 @@ import java.util.Date
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.min
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.ChannelResult
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.onTimeout
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -99,22 +105,39 @@ data class Doc(val file: File, val modified: Long, val size: Long) {
     val key: String = "${file.path}:$modified:$size"
 }
 
-/** Text read from [pages], as kept on disk while the scan is not saved. */
-private class OpenText(val texts: List<String>, val pages: List<Page>, val lang: OcrLanguage, val edited: Boolean) {
+/** Text read from [pages], as kept on disk while the scan is not saved. The user changed that of the [corrected] ones. */
+private class OpenText(val texts: List<String>, val pages: List<Page>, val lang: OcrLanguage, val corrected: Set<Page>) {
     fun encode(): String = JSONObject()
-        .put("text", JSONArray(texts)).put("pages", Draft.encode(ScanDocument("", pages))).put("language", lang.code).put("edited", edited)
-        .toString()
+        .put("text", JSONArray(texts)).put("pages", Draft.encode(ScanDocument("", pages))).put("language", lang.code)
+        .put("corrected", JSONArray(pages.indices.filter { pages[it] in corrected })).toString()
 
     companion object {
-        fun decode(text: String?): OpenText? = runCatching {
-            val o = JSONObject(text ?: return null)
+        fun decode(text: String): OpenText? = runCatching {
+            val o = JSONObject(text)
             val texts = o.getJSONArray("text").let { a -> List(a.length()) { a.getString(it) } }
             val pages = Draft.decode(o.getString("pages"))?.pages.orEmpty()
             val lang = OcrLanguage.entries.first { it.code == o.getString("language") }
-            OpenText(texts, pages, lang, o.getBoolean("edited")).takeIf { texts.size == pages.size }
+            val corrected = o.getJSONArray("corrected").let { a -> List(a.length()) { pages[a.getInt(it)] } }.toSet()
+            OpenText(texts, pages, lang, corrected).takeIf { texts.size == pages.size }
         }.getOrNull()
+
+        /** The text of scans that were joined, oldest first. Like their pages, see [joinPages]. */
+        fun join(all: List<OpenText>): OpenText? = all.reduceOrNull { old, new ->
+            val pages = joinPages(old.pages, new.pages)
+            val text = old.pages.zip(old.texts).toMap() + new.pages.zip(new.texts)
+            OpenText(pages.map { text.getValue(it) }, pages, new.lang, (old.corrected + new.corrected).filter { it in pages }.toSet())
+        }
     }
 }
+
+/** Pages of an older scan, then those of a newer one. A page that is in both is as the newer one has it. */
+private fun joinPages(old: List<Page>, new: List<Page>): List<Page> {
+    val ids = new.map { it.id }.toSet()
+    return old.filter { it.id !in ids } + new
+}
+
+/** Which pages to read, and in which language. */
+class Reading(val lang: OcrLanguage, val pages: Set<String>)
 
 /** A page whose photo cannot be decoded, met while saving or reading text. */
 private class UnreadablePage(val page: Page) : Exception()
@@ -257,24 +280,49 @@ class ScanViewModel(app: Application, private val saved: SavedStateHandle) : And
     /** Text read from the pages last sent to the Text screen, one entry per page; the user may edit it. */
     val recognizedPages = mutableStateListOf<String>()
     /** The pages and language [recognizedPages] was read from: opening it again needs no second reading. */
-    private var readFrom: Pair<List<Page>, OcrLanguage>? = null
-    /** True once the user changed the recognised text, which reading again would replace. */
-    var textEdited by mutableStateOf(false)
+    private var readFrom by mutableStateOf<Pair<List<Page>, OcrLanguage>?>(null)
+    /** The language of that text. The chosen one can be another by now. */
+    val textLanguage: OcrLanguage get() = readFrom?.second ?: ocrLanguage
+    /** Pages of [readFrom] whose text the user changed, which reading them again would replace. */
+    private var corrected by mutableStateOf<Set<Page>>(emptySet())
+    val textEdited: Boolean get() = corrected.isNotEmpty()
+    /** A reading that would replace the user's changes, until they agree to it. */
+    var rereading by mutableStateOf<Reading?>(null)
         private set
 
     fun editText(index: Int, text: String) {
         recognizedPages[index] = text
-        textEdited = true
+        readFrom?.first?.getOrNull(index)?.let { corrected += it }
     }
 
-    /** Reads the pages whose text is open once more, in another language. */
-    fun readAgain(lang: OcrLanguage) = readText(lang, readFrom?.first?.map { it.id }?.toSet() ?: targets())
+    /** The user's answer when they were asked about [rereading]. */
+    fun answerRereading(yes: Boolean) {
+        val r = rereading ?: return
+        rereading = null
+        if (yes) readText(r.lang, r.pages, replaceChanges = true)
+    }
+
+    /** Another answer: shows the text as the user left it, though pages have changed since. */
+    fun openTextAsItIs() {
+        rereading = null
+        if (recognizedPages.isNotEmpty()) go(Screen.Text)
+    }
+
+    /** Reads the pages whose text is open once more, in another language. When they are all gone, the ones there are. */
+    fun readAgain(lang: OcrLanguage) {
+        val open = readFrom?.first.orEmpty().map { it.id }.toSet()
+        readText(lang, if (document.pages.any { it.id in open }) open else targets())
+    }
 
     /** The text is open on screen: keeps it, with the user's changes, in case the system closes the app meanwhile. */
     fun keepText() {
         val (pages, lang) = readFrom ?: return
-        val text = OpenText(recognizedPages.toList(), pages, lang, textEdited).encode()
-        disk.launch { storage.writeOpenText(text) }
+        store(OpenText(recognizedPages.toList(), pages, lang, corrected))
+    }
+
+    private fun store(text: OpenText?) {
+        newText.set(NewText(text?.encode()))
+        saveDraft()
     }
 
     val recognizedText: String get() = recognizedPages.filter { it.isNotBlank() }.joinToString("\n\n") { it.trim() }
@@ -284,6 +332,11 @@ class ScanViewModel(app: Application, private val saved: SavedStateHandle) : And
     // Writes outlive the screen: the last edit must reach the disk even while the app closes.
     private val disk = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     private val drafts = Channel<String?>(Channel.CONFLATED)
+    /** Text for the disk, written together with the next draft. */
+    private class NewText(val text: String?)
+    private val newText = AtomicReference<NewText?>()
+    /** What the scan on screen was joined from. */
+    @Volatile private var joinedFrom = emptyList<File>()
     private val loaded = CompletableDeferred<Unit>()
 
     /**
@@ -296,6 +349,41 @@ class ScanViewModel(app: Application, private val saved: SavedStateHandle) : And
     /** Keeps the scan in progress on disk, so it is still there if the system closes the app. */
     private fun saveDraft() {
         drafts.trySend(if (document.size == 0 && arriving.isEmpty()) null else Draft.encode(document, arriving))
+    }
+
+    /**
+     * Writes one draft after the other. While that fails, most likely because
+     * the phone is full, the user knows about it and the newest one is tried
+     * again: closing the app now would lose what changed since the last one.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private suspend fun writeDrafts() {
+        for (first in drafts) {
+            var draft = first
+            var told = false
+            while (!write(draft)) {
+                if (!told) say(R.string.draft_not_kept)
+                told = true
+                val newer = select<ChannelResult<String?>?> {
+                    drafts.onReceiveCatching { it }
+                    onTimeout(DRAFT_RETRY_MS) { null }
+                } ?: continue
+                if (newer.isClosed) break
+                draft = newer.getOrNull()
+            }
+        }
+    }
+
+    /** Writes the draft and any new text. Only when both are safe, what they were joined from is deleted. */
+    private fun write(draft: String?): Boolean {
+        val old = joinedFrom  // read first: it is set after the text
+        val new = newText.get()
+        val textKept = new == null || storage.writeOpenText(new.text)
+        if (textKept) newText.compareAndSet(new, null)
+        if (!storage.writeDraft(draft) || !textKept) return false
+        old.forEach { it.delete() }
+        if (old.isNotEmpty()) joinedFrom = emptyList()
+        return true
     }
 
     /** Every photo of this scan, those of removed pages included: they are kept for Undo. */
@@ -319,7 +407,8 @@ class ScanViewModel(app: Application, private val saved: SavedStateHandle) : And
 
     init {
         app.registerComponentCallbacks(memoryCallbacks)
-        viewModelScope.launch {
+        // Not the scope's own dispatcher, which can run all of this before the fields below are set.
+        viewModelScope.launch(Dispatchers.Main) {
             val (docs, found) = withContext(Dispatchers.IO) { loadDocuments() to loadDrafts() }
             documents = docs
             found.scan?.let { scan ->
@@ -329,20 +418,35 @@ class ScanViewModel(app: Application, private val saved: SavedStateHandle) : And
             found.text?.let { open ->
                 recognizedPages.addAll(open.texts)
                 readFrom = open.pages to open.lang
-                textEdited = open.edited
+                corrected = open.corrected
             }
             restoreScreens()
+            storage.inUse = true
             ready = true
             loaded.complete(Unit)
+            arriving += found.arriving  // so that the first draft written names all of them
             found.arriving.forEach { addOriginal(storage.original(it)) }
             if (found.old.isNotEmpty()) {
-                val text = Draft.encode(document, arriving)
-                // Only once their pages are safe in the current draft.
-                disk.launch { if (storage.writeDraft(text)) found.old.forEach { it.delete() } }
+                found.text?.let { newText.set(NewText(it.encode())) }
+                joinedFrom = found.old
+                saveDraft()
             }
-            if (found.putAside) say(R.string.draft_put_aside)
+            when {
+                found.damaged && found.arriving.isNotEmpty() -> say(R.string.draft_damaged)
+                found.putAside -> say(R.string.draft_put_aside)
+                found.joined -> say(R.string.draft_joined)
+            }
+            // Whatever was stored while the secure storage did not work.
+            val kept = photos + arriving
+            if (kept.isNotEmpty()) disk.launch {
+                storage.protectDrafts()
+                for (name in kept) {
+                    storage.protectOriginal(name)
+                    yield()  // to a draft that waits to be written
+                }
+            }
         }
-        disk.launch { for (d in drafts) storage.writeDraft(d) }
+        disk.launch { writeDrafts() }
     }
 
     private class Found(
@@ -351,22 +455,29 @@ class ScanViewModel(app: Application, private val saved: SavedStateHandle) : And
         val text: OpenText?,
         val old: List<File>,
         val putAside: Boolean,
+        /** A draft was damaged; the photos left over from it are among [arriving]. */
+        val damaged: Boolean,
+        /** [scan] holds the pages of more than one unfinished scan. */
+        val joined: Boolean,
     )
 
     /** The unfinished scan as it was left, with the pages of any older one that could not be opened until now. */
     private fun loadDrafts(): Found {
         val drafts = storage.readDrafts()
         val exists = { key: String -> storage.original(key).isFile }
-        val scans = drafts.texts.mapNotNull { Draft.decode(it, exists) }
+        val scans = drafts.scans.mapNotNull { Draft.decode(it.draft, exists) }
         val scan = scans.lastOrNull()?.let { newest ->
-            ScanDocument(newest.title, scans.flatMap { it.pages }.distinctBy { it.id })
+            ScanDocument(newest.title, scans.map { it.pages }.reduce(::joinPages))
         }
         val known = scan?.pages.orEmpty().map { it.sourceKey }.toSet()
-        val arriving = drafts.texts.flatMap { Draft.arriving(it) }.distinct().filter { it !in known && exists(it) }
-        if (!drafts.waiting) storage.cleanLeftovers(keep = known + arriving)
-        val text = if (scan == null) null else OpenText.decode(storage.readOpenText())
-        if (text == null) storage.writeOpenText(null)
-        return Found(scan, arriving, text, drafts.old, drafts.putAside)
+        var arriving = drafts.scans.flatMap { Draft.arriving(it.draft) }.distinct().filter { it !in known && exists(it) }
+        if (!drafts.waiting) {
+            val left = storage.leftovers(known + arriving)
+            // Without its draft nobody can tell a page from a removed one, so all photos come back.
+            if (drafts.damaged) arriving += left.map { it.name } else left.forEach { it.delete() }
+        }
+        val text = if (scan == null) null else OpenText.join(drafts.scans.mapNotNull { s -> s.text?.let { OpenText.decode(it) } })
+        return Found(scan, arriving, text, drafts.old, drafts.putAside, drafts.damaged, scans.size > 1)
     }
 
     // Navigation -------------------------------------------------------------
@@ -564,33 +675,12 @@ class ScanViewModel(app: Application, private val saved: SavedStateHandle) : And
     /** Copies a saved PDF to a place the user picked, and says how it went. */
     fun copyToUri(f: File, uri: Uri) {
         viewModelScope.launch {
-            val ok = withContext(Dispatchers.IO) {
-                runCatching { storage.vault.input(f).use { writeToUri(uri, it) } }.isSuccess
-            }
+            val ok = withContext(Dispatchers.IO) { runCatching { writeToUri(uri) { storage.vault.input(f) } }.isSuccess }
             say(if (ok) R.string.saved_to_device else R.string.save_failed)
         }
     }
 
-    /**
-     * Replaces what is at [uri]. When it fails half way, a file made for this
-     * is deleted again; an older one is not, as its place may still hold it.
-     */
-    private fun writeToUri(uri: Uri, content: InputStream) {
-        val resolver = getApplication<Application>().contentResolver
-        val isNew = runCatching {
-            resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { it.moveToFirst() && !it.isNull(0) && it.getLong(0) == 0L }
-        }.getOrNull() == true
-        // "wt" empties a file that is replaced; plain "w" may keep the end of
-        // a longer old one. A few providers only know "w".
-        val out = runCatching { resolver.openOutputStream(uri, "wt") }.getOrElse { resolver.openOutputStream(uri, "w") }
-            ?: throw IOException("cannot open the file")
-        try {
-            out.use { content.copyTo(it) }
-        } catch (t: Throwable) {
-            if (isNew) runCatching { DocumentsContract.deleteDocument(resolver, uri) }
-            throw t
-        }
-    }
+    private fun writeToUri(uri: Uri, content: () -> InputStream) = PickedFile(getApplication(), uri, storage.vault).replace(content)
 
     // Building a scan ----------------------------------------------------------
 
@@ -625,7 +715,7 @@ class ScanViewModel(app: Application, private val saved: SavedStateHandle) : And
         viewModelScope.launch {
             try {
                 addLock.withLock {
-                    val page = if (before == discards) toPage(file) else null
+                    val page = if (before == discards) toPage(file, taken = true) else null
                     arriving -= file.name
                     if (page != null && before == discards) {
                         photos += file.name
@@ -645,14 +735,29 @@ class ScanViewModel(app: Application, private val saved: SavedStateHandle) : And
 
     fun sayCaptureFailed() = say(if (storage.isAlmostFull()) R.string.storage_full else R.string.capture_failed)
 
-    /** The page a stored photo makes; null when it cannot be read. */
-    private suspend fun toPage(file: File): Page? {
+    /**
+     * The page a stored photo makes; null when it cannot be read. A photo that
+     * was [taken] here is kept even if looking at it failed, which may just be
+     * a lack of memory.
+     */
+    private suspend fun toPage(file: File, taken: Boolean): Page? {
         loadFinder.join()  // a photo can be faster than the page finder right after a start
         val edit = withContext(Dispatchers.Default) {
-            runCatching { autoEdit(file) }.getOrElse { PageEdit(filter = settings.defaultFilter) }
+            runCatching { autoEdit(file) }.getOrElse { if (taken) PageEdit(filter = settings.defaultFilter) else null }
+        } ?: return null
+        val encrypted = withContext(Dispatchers.IO) {
+            storage.sync(file)
+            storage.isEncrypted(file)
         }
-        return edit?.let { Page(UUID.randomUUID().toString(), file.name, it) }
+        if (!encrypted && !toldPlain) {
+            toldPlain = true
+            say(R.string.photos_plain)
+        }
+        return Page(UUID.randomUUID().toString(), file.name, edit)
     }
+
+    /** The user knows that the secure storage does not work right now. */
+    private var toldPlain = false
 
     /** The page in an original, in relative coordinates, or null when none is visible. */
     suspend fun findPage(p: Page): Detection? = withContext(Dispatchers.Default) {
@@ -679,7 +784,7 @@ class ScanViewModel(app: Application, private val saved: SavedStateHandle) : And
         val d = Images.decode(file, 1_000_000L, engine) ?: return null
         rememberSize(file.name, d)
         val img = d.image
-        val found = engine.detect(img)?.toCrop(img.width, img.height)?.takeUnless { it.fillsPhoto }
+        val found = runCatching { engine.detect(img)?.toCrop(img.width, img.height)?.takeUnless { it.fillsPhoto } }.getOrNull()
         val turns = if (!settings.autoRotate) 0 else runCatching {
             val page = found?.let { engine.warp(img, it.quad.toPixels(img.width, img.height)) } ?: img
             ocr.turnsToUpright(page)
@@ -735,7 +840,7 @@ class ScanViewModel(app: Application, private val saved: SavedStateHandle) : And
             try {
                 for ((i, uri) in uris.withIndex()) {
                     val file = storage.newOriginal().also { files += it }
-                    if (withContext(Dispatchers.IO) { copyPhoto(uri, file) }) toPage(file)?.let { pages += it }
+                    if (copyPhoto(uri, file)) toPage(file, taken = false)?.let { pages += it }
                     advance(i + 1)
                 }
                 addLock.withLock {
@@ -762,10 +867,39 @@ class ScanViewModel(app: Application, private val saved: SavedStateHandle) : And
         }
     }
 
-    private fun copyPhoto(uri: Uri, to: File): Boolean = runCatching {
-        val input = getApplication<Application>().contentResolver.openInputStream(uri) ?: throw IOException("cannot open the photo")
-        input.use { src -> storage.vault.output(to).use { src.copyTo(it) } }
-    }.isSuccess
+    // Another app hands over the photos, and may take as long as it likes, for instance to download one.
+    private val copies = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /** Copies a picked photo. A cancel does not wait for the app it comes from: the copy ends, and is deleted, whenever that one answers. */
+    private suspend fun copyPhoto(uri: Uri, to: File): Boolean {
+        val copy = copies.async {
+            runCatching {
+                val input = getApplication<Application>().contentResolver.openInputStream(uri) ?: throw IOException("cannot open the photo")
+                input.use { src ->
+                    ensureActive()
+                    storage.vault.output(to).use { out ->
+                        val buffer = ByteArray(64 * 1024)
+                        var size = 0L
+                        while (true) {
+                            val n = src.read(buffer)
+                            if (n < 0) break
+                            ensureActive()
+                            size += n
+                            if (size > MAX_PHOTO_BYTES) throw IOException("too large for a photo")
+                            out.write(buffer, 0, n)
+                        }
+                    }
+                }
+            }.isSuccess
+        }
+        try {
+            return copy.await()
+        } catch (e: CancellationException) {
+            copy.cancel()
+            copy.invokeOnCompletion { storage.dropOriginal(to) }
+            throw e
+        }
+    }
 
     fun toggleSelect(id: String) {
         if (!selection.remove(id)) selection.add(id)
@@ -813,10 +947,13 @@ class ScanViewModel(app: Application, private val saved: SavedStateHandle) : And
         unreadable.clear()
         recognizedPages.clear()
         readFrom = null
-        disk.launch { storage.writeOpenText(null) }
+        corrected = emptySet()
+        rereading = null
         clearCaches()
         revision++
-        saveDraft()
+        store(null)
+        // Nobody writes drafts any more when saving went on after the screen was closed.
+        disk.launch { newText.getAndSet(null)?.let { storage.writeOpenText(it.text) } }
         dropPhotos()
     }
 
@@ -958,13 +1095,22 @@ class ScanViewModel(app: Application, private val saved: SavedStateHandle) : And
     /**
      * Reads the text of the selected pages (or all pages) in page order and
      * opens the Text screen. Runs entirely on the phone. Pages that were just
-     * read open at once, with the user's changes to the text.
+     * read open at once, with the user's changes to the text. When some of
+     * those changes would be lost, the user is asked first (see [rereading]).
      */
-    fun readText(lang: OcrLanguage = ocrLanguage, ids: Set<String> = targets()) {
+    fun readText(lang: OcrLanguage = ocrLanguage, ids: Set<String> = targets(), replaceChanges: Boolean = false) {
         val pages = document.pages.filter { it.id in ids }
         if (pages.isEmpty() || ocrLanguages.isEmpty()) return
-        if (readFrom == pages to lang) {
+        val (oldPages, oldLang) = readFrom ?: (emptyList<Page>() to lang)
+        if (oldPages == pages && oldLang == lang) {
             go(Screen.Text)
+            return
+        }
+        // Pages that are as they were keep their text, with the user's changes to it.
+        val known = if (oldLang == lang) oldPages.zip(recognizedPages).toMap() else emptyMap()
+        val kept = corrected.filter { it in known && it in pages }.toSet()
+        if (kept.size < corrected.size && !replaceChanges) {
+            rereading = Reading(lang, ids)
             return
         }
         startWork(Work.Kind.READ_TEXT, pages.size) {
@@ -974,7 +1120,7 @@ class ScanViewModel(app: Application, private val saved: SavedStateHandle) : And
                     ocr.open(lang).use { session ->
                         pages.mapIndexed { i, page ->
                             ensureActive()
-                            session.read(engine.render(fullSize(page), page.edit)).text.also { advance(i + 1) }
+                            (known[page] ?: session.read(engine.render(fullSize(page), page.edit)).text.trim()).also { advance(i + 1) }
                         }
                     }
                 }
@@ -985,9 +1131,9 @@ class ScanViewModel(app: Application, private val saved: SavedStateHandle) : And
                 return@startWork
             }
             recognizedPages.clear()
-            recognizedPages.addAll(texts.map { it.trim() })
+            recognizedPages.addAll(texts)
             readFrom = pages to lang
-            textEdited = false
+            corrected = kept
             // Only now: after a cancel the choice still matches the text on screen.
             if (lang != ocrLanguage) chooseOcrLanguage(lang)
             if (screen != Screen.Text) go(Screen.Text)
@@ -997,7 +1143,7 @@ class ScanViewModel(app: Application, private val saved: SavedStateHandle) : And
     fun saveTextToUri(text: String, uri: Uri, onDone: (Boolean) -> Unit) {
         viewModelScope.launch {
             val ok = withContext(Dispatchers.IO) {
-                runCatching { writeToUri(uri, text.byteInputStream()) }.isSuccess
+                runCatching { writeToUri(uri) { text.byteInputStream() } }.isSuccess
             }
             onDone(ok)
         }
@@ -1042,7 +1188,7 @@ class ScanViewModel(app: Application, private val saved: SavedStateHandle) : And
             withContext(Dispatchers.Default + NonCancellable) {
                 val session = if (searchable && ocrLanguages.isNotEmpty()) ocr.open(ocrLanguage) else null
                 session.use {
-                    saved = storage.saveDocument(title) { fd ->
+                    saved = storage.saveDocument(title, ensureWanted = { job.ensureActive() }) { fd ->
                         engine.exportPages(
                             pages,
                             // No title inside the PDF: it would keep the old name after a rename.
@@ -1086,5 +1232,10 @@ class ScanViewModel(app: Application, private val saved: SavedStateHandle) : And
          * width and height of a 13 million pixel one.
          */
         const val VIEW_PIXELS = 3_300_000L
+
+        /** More than any photo takes up; whatever is larger would only fill the phone. */
+        const val MAX_PHOTO_BYTES = 200L * 1024 * 1024
+
+        const val DRAFT_RETRY_MS = 5_000L
     }
 }

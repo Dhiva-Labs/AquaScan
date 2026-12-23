@@ -673,6 +673,7 @@ private fun ExportSheet(
         containerColor = MaterialTheme.colorScheme.surfaceContainer,
         sheetMaxWidth = 560.dp,
     ) {
+        NoAutofill()
         // The options scroll; Save stays in reach below them.
         Column(
             // On small screens and with large text the options scroll; the button below always shows.
@@ -726,6 +727,7 @@ private fun ExportSheet(
                     searchable,
                 ) { searchable = it }
                 AnimatedVisibility(searchable && vm.ocrLanguages.size > 1) { LanguageChips(vm) }
+                if (vm.textEdited) Text(stringResource(R.string.export_text_changes), style = MaterialTheme.typography.bodyMedium)
             }
             Row(
                 Modifier.fillMaxWidth().heightIn(min = 48.dp)

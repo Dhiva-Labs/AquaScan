@@ -6,7 +6,8 @@ Usage: storage-test.py app-debug.apk
 
 Installs a debug build (its files can be read with run-as), then
  - starts it with a PDF from before encryption and leftovers of a crash,
- - scans a page and saves it as a PDF,
+ - scans a page and saves it as a PDF (or imports a picture, where the
+   emulator has no camera),
  - reads the documents the way another app does after Share or Open,
 and looks at every file the app keeps. The emulator must allow "adb root"
 (a google_apis image) for the last part.
@@ -14,25 +15,37 @@ and looks at every file the app keeps. The emulator must allow "adb root"
 import re
 import subprocess
 import sys
+import tempfile
 import time
 
+import phone
+
 PKG = "com.dhivalabs.aquascan"
+INPUT = "/data/local/tmp/aquascan-storage-test"
 OLD_DATE = 1_600_000_000
+SDK = 34  # the Android version of the emulator, as an API level
 failures = []
 
 
-def adb(*args: str, data: bytes | None = None, ok: bool = True) -> bytes:
-    p = subprocess.run(["adb", *args], input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
+def adb(*args: str, ok: bool = True) -> bytes:
+    p = subprocess.run(["adb", *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
     if ok and p.returncode:
         sys.exit(f"adb {' '.join(args)} failed: {(p.stderr or p.stdout).decode(errors='replace')}")
     return p.stdout
 
 
 def app(command: str, data: bytes | None = None, ok: bool = True) -> bytes:
-    """Runs a command as the app, in its data folder."""
+    """Runs a command as the app, in its data folder, and feeds it [data]."""
     quoted = command.replace("'", "'\\''")
-    # exec-in and exec-out keep the bytes as they are.
-    return adb("exec-in" if data is not None else "exec-out", f"run-as {PKG} sh -c '{quoted}'", data=data, ok=ok)
+    run = f"run-as {PKG} sh -c '{quoted}'"
+    if data is None:
+        return adb("exec-out", run, ok=ok)  # keeps the bytes as they are
+    # Not with "exec-in": it does not wait for the command, and on Android 8 and 9 nothing arrives.
+    with tempfile.NamedTemporaryFile() as f:
+        f.write(data)
+        f.flush()
+        adb("push", f.name, INPUT)
+    return adb("shell", f"cat {INPUT} | {run}; rm {INPUT}", ok=ok)
 
 
 def files(folder: str) -> list[str]:
@@ -105,12 +118,6 @@ def until(condition, seconds: float) -> bool:
     return False
 
 
-def camera_is_open() -> bool:
-    """True once the system lists the app as a user of the camera."""
-    state = adb("shell", "dumpsys media.camera", ok=False).decode(errors="replace")
-    return PKG in state.partition("Active Camera Clients")[2].partition("Allowed user IDs")[0]
-
-
 def two_page_pdf() -> bytes:
     objects = [
         b"<< /Type /Catalog /Pages 2 0 R >>",
@@ -131,14 +138,15 @@ def two_page_pdf() -> bytes:
 
 
 def head(path: str, n: int = 4) -> bytes:
-    return app(f'head -c {n} "{path}"')
+    # Android 8's "head" only counts lines.
+    return app(f'dd if="{path}" bs={n} count=1 2>/dev/null')
 
 
 def nothing_readable(when: str) -> None:
     # %PDF starts every PDF, ff d8 ff every JPEG.
-    paths = app("find . -type f \\( -path ./files/\\* -o -path ./cache/\\* \\)").decode().splitlines()
+    paths = app("find ./files ./cache -type f").decode().splitlines()
     bad = [p for p in paths if (h := head(p)).startswith(b"%PDF") or h.startswith(b"\xff\xd8\xff")]
-    check(f"no readable PDF or photo among the app's {len(paths)} files {when}", not bad, bad)
+    check(f"no readable PDF or photo among the app's {len(paths)} files {when}", "./files/documents/Old.pdf" in paths and not bad, bad or paths)
 
 
 def content(path: str) -> bytes:
@@ -146,23 +154,27 @@ def content(path: str) -> bytes:
 
 
 def saved(path: str) -> int:
-    """When a file was saved, in milliseconds: part of a document's address."""
+    """When a file was saved, in milliseconds, as an app is told: part of a document's address."""
     seconds, exact = app(f'stat -c "%Y %y" "{path}"').decode().split(" ", 1)
-    fraction = re.search(r":\d\d\.(\d+)", exact)
+    # Before Android 14 apps see whole seconds.
+    fraction = re.search(r":\d\d\.(\d+)", exact) if SDK >= 34 else None
     return int(seconds) * 1000 + (int(fraction.group(1)[:3]) if fraction else 0)
 
 
 def main() -> None:
+    global SDK
+    phone.only_on_an_emulator()
+    SDK = phone.sdk()
     adb("uninstall", PKG, ok=False)
     adb("install", "-g", sys.argv[1])
     old = two_page_pdf()
     app("mkdir -p files/documents files/originals files/scratch cache")
     app("cat > files/documents/Old.pdf", data=old)
-    # adb does not wait for the last byte, and writing after "touch" would change the date again.
-    if not until(lambda: app("stat -c %s files/documents/Old.pdf").strip() == str(len(old)).encode(), 20):
-        sys.exit("could not write the old PDF")
-    time.sleep(1)
-    app(f"touch -d @{OLD_DATE} files/documents/Old.pdf")
+    size = app("stat -c %s files/documents/Old.pdf").decode().strip()
+    if size != str(len(old)):
+        sys.exit(f"could not write the old PDF: {size} bytes")
+    # "touch" on older versions does not know "-d @seconds".
+    app(f"TZ=UTC touch -t {time.strftime('%Y%m%d%H%M.%S', time.gmtime(OLD_DATE))} files/documents/Old.pdf")
     app("cat > files/originals/left.jpg", data=b"\xff\xd8\xff left over")
     app("cat > files/scratch/half", data=b"%PDF half written")
     app("cat > cache/CameraX123.tmp", data=b"\xff\xd8\xff left over")
@@ -186,11 +198,17 @@ def main() -> None:
     if not ready:
         what_the_app_does()
 
-    tap("Scan")
-    # The button is there before the camera is, and a photo taken that early fails.
-    check("the camera opens", until(camera_is_open, 40))
-    tap("Capture", 40)
-    tap("Review 1 page", 60)
+    if phone.has_camera():
+        tap("Scan")
+        # The button is there before the camera is, and a photo taken that early fails.
+        check("the camera opens", until(lambda: phone.camera_is_open(PKG), 40))
+        tap("Capture", 40)
+        tap("Review 1 page", 60)
+    else:
+        phone.put_picture()
+        tap("Import photos")
+        check("the picture is offered", until(lambda: phone.tile(screen()), 60))
+        adb("shell", "input tap {} {}".format(*(phone.tile(screen()) or (0, 0))))
     until(lambda: files("files/originals"), 10)
     photos = files("files/originals")
     check("the photo of the scan in progress is kept", len(photos) == 1, photos)
@@ -198,7 +216,7 @@ def main() -> None:
     nothing_readable("while scanning")
 
     tap("Save PDF")
-    time.sleep(2)
+    check("the sheet opens", until(lambda: "Page size" in screen(), 30))
     tap("Save PDF")  # the button of the sheet
     check("the scan is saved", until(lambda: len(files("files/documents")) == 2, 180), files("files/documents"))
     new = next((f for f in files("files/documents") if f != "Old.pdf"), None)
@@ -214,7 +232,8 @@ def main() -> None:
     check("a shared document is the original, byte for byte", content(f"documents/{OLD_DATE * 1000}/Old.pdf") == old)
     if new:
         pdf = content(f"documents/{saved('files/documents/' + new)}/" + new.replace(" ", "%20"))
-        check("the new PDF is complete", pdf.startswith(b"%PDF-1.7") and pdf.rstrip().endswith(b"%%EOF"), pdf[:40])
+        check("the new PDF is complete", pdf.startswith(b"%PDF-1.7") and pdf.rstrip().endswith(b"%%EOF"), pdf[:40] + b" ... " + pdf[-40:])
+        check("the PDF reader can open it, too", until(lambda: re.search(r'"1 page.{1,6}· ', screen()), 20), re.findall(r'text="([^"]+)"', screen()))
         check("it does not carry its title", b"/Title" not in pdf)
     key = "vault/" + (keys[0] if keys else "x")
     for what, path in (
