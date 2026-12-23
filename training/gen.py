@@ -486,19 +486,29 @@ def draw_fingers(rng, img, sides, w, h):
     side = sides[rng.integers(4)]
     n = int(rng.choice([1, 1, 2, 3, 4], p=[.45, .2, .12, .13, .1]))
     k0 = int(rng.integers(4, 29))
-    width = rng.uniform(.055, .11) * w
+    # A finger is 14 to 22 mm wide: 7 to 10% of an A4 sheet's width, far more of a card's.
+    lens = [np.linalg.norm(np.diff(s, axis=0), axis=1).sum() for s in sides]
+    short = min(lens[0] + lens[2], lens[1] + lens[3]) / 2
+    width = float(np.clip(short * (rng.uniform(.033, .055) if rng.random() < .6 else rng.uniform(.055, .16)), .02 * w, .11 * w))
     centre = np.array([w / 2, h / 2])
     base = side[k0]
     outward = base - centre
     outward = outward / (np.linalg.norm(outward) + 1e-6)
     tang = np.array([-outward[1], outward[0]])
-    for i in range(n):
+    palm = rng.random() < .5
+    for i in range(-1 if palm else 0, n):     # the hand itself lies behind the fingers
         tip = base + tang * (i - (n - 1) / 2) * width * 2.05 - outward * rng.uniform(.4, 3.2) * width
         d = outward + tang * rng.normal(0, .25)
         far = tip + d * max(w, h) * 1.3
         m = np.zeros((h, w), np.float32)
         mid = tip + d * width * 3.5 + tang * rng.normal(0, .5) * width
-        for a, b, r in ((tip, mid, width), (mid, far, width * 1.15)):
+        if i < 0:
+            back = rng.uniform(1.6, 1.9) * max(2, n) / 2 * width
+            start = base + outward * rng.uniform(4, 8) * width + back * outward + tang * rng.normal(0, .5) * width
+            parts = ((start, start + d * max(w, h), max(back, 1.8 * width)),)
+        else:
+            parts = ((tip, mid, width), (mid, far, width * 1.15))
+        for a, b, r in parts:
             cv2.line(m, tuple(int(v) for v in a), tuple(int(v) for v in b), 1.0, max(2, int(2 * r)), cv2.LINE_AA)
         sh = _soft(rng, m, width * .5)
         sh = np.roll(sh, (int(rng.integers(-3, 6)), int(rng.integers(-4, 5))), (0, 1))
@@ -506,7 +516,7 @@ def draw_fingers(rng, img, sides, w, h):
         soft = _soft(rng, m, width * .45)
         shade = (.55 + .5 * soft)[..., None]
         col = tone * shade
-        if rng.random() < .7:   # nail
+        if i >= 0 and rng.random() < .7:   # nail
             nm = np.zeros((h, w), np.float32)
             c = tip + d * width * .25
             cv2.ellipse(nm, (int(c[0]), int(c[1])), (max(1, int(width * .75)), max(1, int(width * .5))), float(np.degrees(np.arctan2(d[1], d[0]))), 0, 360, 1.0, -1, cv2.LINE_AA)
@@ -611,6 +621,53 @@ def draw_under(rng, img, h, w, tex, page):
     return img
 
 
+def draw_dark(rng, img, h, w, page):
+    """A dark table, wood or polished, in soft light: it gets lighter next to the page or away
+    from it, glows where a lamp or window shines on it, and sometimes mirrors the page."""
+    grain = img.mean(-1, keepdims=True)
+    grain = grain / (cv2.GaussianBlur(grain, (0, 0), 12)[..., None] + 8)
+    tone = np.array([1, rng.uniform(.5, .85), rng.uniform(.4, .85)]) if rng.random() < .7 else np.ones(3) + rng.normal(0, .06, 3)
+    if rng.random() < .3:
+        out = img * rng.uniform(.12, .5)
+    else:
+        out = tone * rng.uniform(12, 75) * (1 + (np.clip(grain, 0, 2) - 1) * rng.uniform(.1, 1))
+    out = out * (rng.uniform(.3, 1) + _noise(rng, h, w, (w / 2, h / 2)) * rng.uniform(.2, 1.4))[..., None]
+    glow = np.zeros((h, w), np.float32)
+    for _ in range(int(rng.integers(0, 4))):
+        # Often right next to the page, where a glow is easily taken for more paper.
+        c = page[rng.integers(len(page))] + rng.normal(0, .12, 2) * [w, h] if rng.random() < .7 else rng.uniform([0, 0], [w, h])
+        m = np.zeros((h, w), np.float32)
+        a = rng.uniform(.03, .5, 2) * [w, h]
+        cv2.ellipse(m, ((float(c[0]), float(c[1])), (float(a[0]), float(a[1])), float(rng.uniform(0, 180))), 1.0, -1, cv2.LINE_AA)
+        glow = np.maximum(glow, _soft(rng, m, rng.uniform(5, 45)) * rng.choice([rng.uniform(8, 50), rng.uniform(20, 170)]))
+    if rng.random() < .3:
+        m = np.zeros((h, w), np.float32)
+        d = rng.normal(0, 1, 2)
+        d = d / (np.linalg.norm(d) + 1e-6) * rng.uniform(.01, .06) * w
+        cv2.fillPoly(m, [np.round(page + d).astype(np.int32)], 1.0, cv2.LINE_AA)
+        glow = np.maximum(glow, _soft(rng, m, rng.uniform(2, 9)) * rng.uniform(10, 60))
+    return out + glow[..., None] * (tone if rng.random() < .5 else rng.uniform(.8, 1.05, 3))
+
+
+def dark_sides(t):
+    """How much of each side of a printed page is dark: top, right, bottom, left."""
+    g = t.mean(-1)
+    k = max(3, int(min(g.shape) * .04))
+    low = min(140, np.percentile(g, 90) * .7)
+    return [float((s < low).mean()) for s in (g[:k], g[:, -k:], g[-k:], g[:, :k])]
+
+
+def _lay(rng, img, h, w, line, r, col, shine):
+    """Something long and thin of radius [r] along a line, with its shadow and a glint on it."""
+    q = np.round(line * 16).astype(np.int32)
+    m, hi = np.zeros((h, w), np.float32), np.zeros((h, w), np.float32)
+    cv2.polylines(m, [q], False, 1.0, max(1, int(2 * r)), cv2.LINE_AA, 4)
+    cv2.polylines(hi, [q - int(6 * r)], False, 1.0, max(1, int(r * .7)), cv2.LINE_AA, 4)
+    sh = np.roll(_soft(rng, m, r * .8), (int(r), int(rng.integers(-3, 4))), (0, 1))
+    img = img * (1 - rng.uniform(.1, .5) * sh)[..., None]
+    return img * (1 - m[..., None]) + (col + hi[..., None] * shine) * m[..., None]
+
+
 def draw_over(rng, img, h, w, most=3):
     """Cables, pens and rulers lying over the page."""
     for _ in range(int(rng.integers(1, most + 1))):
@@ -624,15 +681,30 @@ def draw_over(rng, img, h, w, most=3):
         else:                     # pen
             r *= 1.5
             line = np.stack([a, a + (b - a) / (np.linalg.norm(b - a) + 1e-6) * rng.uniform(.2, .5) * w])
-        q = np.round(line * 16).astype(np.int32)
-        m, hi = np.zeros((h, w), np.float32), np.zeros((h, w), np.float32)
-        cv2.polylines(m, [q], False, 1.0, max(1, int(2 * r)), cv2.LINE_AA, 4)
-        cv2.polylines(hi, [q - int(6 * r)], False, 1.0, max(1, int(r * .7)), cv2.LINE_AA, 4)
-        sh = np.roll(_soft(rng, m, r * .8), (int(r), int(rng.integers(-3, 4))), (0, 1))
-        img = img * (1 - rng.uniform(.1, .5) * sh)[..., None]
         col = _colour(rng) * rng.uniform(.1, 1) if rng.random() < .5 else np.ones(3) * rng.choice([12, 30, 60, 225, 245])
-        img = img * (1 - m[..., None]) + (col + hi[..., None] * rng.uniform(0, 90)) * m[..., None]
+        img = _lay(rng, img, h, w, line, r, col, rng.uniform(0, 90))
     return img
+
+
+def draw_across(rng, img, h, w, page):
+    """What hides the outline best: pens over the page's edge, or a cable right across it or along a side."""
+    if rng.random() < .35:
+        for _ in range(int(rng.integers(1, 4))):
+            c = page[rng.integers(len(page))] + rng.normal(0, .03, 2) * w
+            d = page.mean(0) - c if rng.random() < .5 else rng.normal(0, 1, 2)
+            a = np.arctan2(d[1], d[0]) + rng.normal(0, .6)
+            half = np.array([np.cos(a), np.sin(a)]) * rng.uniform(.06, .3) * w
+            img = _lay(rng, img, h, w, np.stack([c - half, c + half]), rng.uniform(1.5, 6), _colour(rng) * rng.uniform(.1, 1.1), rng.uniform(0, 110))
+        return img
+    i = int(rng.integers(len(page)))
+    j = (i + int(rng.integers(len(page) // 6, len(page) // 2 + 1))) % len(page)
+    a, b = page[i], page[j]
+    d = (b - a) / (np.linalg.norm(b - a) + 1e-6)
+    t = np.linspace(-.6, 1.6, 70)[:, None]
+    sway = np.sin(t * rng.uniform(1, 7) + rng.uniform(0, 6)) * rng.uniform(0, .06) * w
+    line = a + (b - a) * t + np.array([-d[1], d[0]]) * (sway + rng.normal(0, .03) * w)
+    col = _colour(rng) * rng.uniform(.1, 1) if rng.random() < .3 else np.ones(3) * rng.choice([10, 20, 35, 60, 230])
+    return _lay(rng, img, h, w, line, rng.uniform(1.5, 6.5), col, rng.uniform(0, 60) if rng.random() < .5 else 0)
 
 
 def draw_window(rng, img, h, w, bars):
@@ -689,6 +761,8 @@ def degrade(rng, img):
     if not calm and rng.random() < .3:
         k = rng.uniform(.35, .8)
         x = x * k + (1 - k) * rng.uniform(.2, .7)
+    if rng.random() < .07:        # strong light: the paper is washed out and so is a pale table
+        x = x * rng.uniform(1.25, 1.9) + rng.uniform(0, .12)
     r = rng.random()
     if r < .25:
         x = cv2.GaussianBlur(x, (0, 0), rng.uniform(.4, 1.5))
@@ -786,7 +860,22 @@ class Generator:
                     im = Image.fromarray(t)
                     ImageDraw.Draw(im).text((x, y), _text_line(rng, 20), font=_font(rng, int(np.clip(bh, 10, 90))), fill=tuple(int(v) for v in rng.integers(170, 256, 3)))
                     t = np.asarray(im).copy()
-        elif q < .22:             # a picture or a dark area that runs to the edge of the paper
+        elif q < .13:             # pictures side by side and below each other that leave a column for the text
+            t = t.copy()
+            x = int(w * rng.uniform(.25, .7))
+            left = rng.random() < .5
+            a, b = (0, x) if left else (w - x, w)
+            gap, y = int(rng.integers(0, 14)), 0 if rng.random() < .6 else int(rng.integers(0, h // 6))
+            while y < h - 20:
+                bh = int(h * rng.uniform(.15, .7))
+                cols = int(rng.integers(1, 3))
+                for c in range(cols):
+                    p0, p1 = a + (b - a) * c // cols + gap, a + (b - a) * (c + 1) // cols
+                    if p1 - p0 > 8:
+                        pic = self.back.patch(rng, h, w).astype(np.float32) * rng.uniform(.15, 1) if rng.random() < .8 else np.ones((h, w, 3)) * _colour(rng) * rng.uniform(.05, 1)
+                        t[y:min(h, y + bh), p0:p1] = np.clip(pic, 0, 255).astype(np.uint8)[y:min(h, y + bh), p0:p1]
+                y += bh + gap
+        elif q < .27:             # a picture or a dark area that runs to the edge of the paper
             y0, y1 = (0, h) if rng.random() < .35 else sorted((rng.choice([0, h]), int(h * rng.uniform(.15, .85))))
             x0, x1 = (0, w) if y1 - y0 < h and rng.random() < .75 else sorted((rng.choice([0, w]), int(w * rng.uniform(.2, .8))))
             if rng.random() < .6:
@@ -837,7 +926,7 @@ class Generator:
         use_real = kind == 0 and self.sheets.files and 1.1 < aspect < 1.7 and rng.random() < .3
         for _ in range(20):
             c = rng.random()
-            cover = rng.uniform(1.9, 3.0) if kind == 2 else rng.uniform(*((.27, .5) if c < (.4 if desk else .16) else (.5, .98) if c < .82 else (.98, 1.35)))
+            cover = rng.uniform(1.9, 3.0) if kind == 2 else rng.uniform(*((.18, .27) if c < .03 else (.27, .5) if c < (.4 if desk else .16) else (.5, .98) if c < .82 else (.98, 1.35)))
             got = None
             if use_real:
                 X, real = self.sheets.pose(rng, w, h, cover)
@@ -849,17 +938,24 @@ class Generator:
                 ring = np.concatenate([X[0, :, :2], X[1:, -1, :2], X[-1, -2::-1, :2], X[-2:0:-1, 0, :2]]).astype(np.float32)
                 area = cv2.contourArea(ring)
                 hull = cv2.contourArea(cv2.convexHull(ring))
-                if area > .045 * w * h and area > .8 * hull:
+                if area > (.045 if c >= .03 else .015) * w * h and area > .8 * hull:
                     break
             strength *= .7
         else:
             return self.scene(rng)
+        # A dark picture on a part of the page that is out of view looks just like a dark table:
+        # nobody could tell where the page ends, so such a page gets another print.
+        away = [np.mean((c < 0) | (c > [w, h]), 0).max() for c in (X[0, :, :2], X[:, -1, :2], X[-1, :, :2], X[:, 0, :2])]
+        while max(a * b for a, b in zip(dark_sides(t), away)) > .2:
+            t = cv2.resize(page_texture(rng), (t.shape[1], t.shape[0]), interpolation=cv2.INTER_AREA)
         img = draw_clutter(rng, bg, h, w, self.tex, self.back, page=ring)
         messy = rng.random() < (.3 if desk else .05)     # a full desk: sheets under the page, cables and pens on it
         if messy:
             img = draw_under(rng, img, h, w, self.tex, ring)
         if rng.random() < .1:
             img = draw_window(rng, img, h, w, rng.random() < .5)
+        elif rng.random() < .16:
+            img = draw_dark(rng, img, h, w, ring)
         if real is None:
             N = _normals(Q)
             ldir = np.array([rng.normal(0, .7), rng.normal(0, .7), 1.0])
@@ -900,6 +996,8 @@ class Generator:
             img += e * rng.uniform(-60, 60)
         if rng.random() < (.8 if messy else .1):
             img = draw_over(rng, img, h, w, 6 if messy else 3)
+        if rng.random() < (.4 if messy else .08):
+            img = draw_across(rng, img, h, w, ring)
         S = [X[0, :, :2], X[:, -1, :2], X[-1, ::-1, :2], X[::-1, 0, :2]]
         for i, c in enumerate(S):
             q = np.linspace(0, len(c) - 1, 33)
