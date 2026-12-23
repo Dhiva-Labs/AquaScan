@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package com.dhivalabs.aquascan.cloud
 
+import com.dhivalabs.aquascan.BuildConfig
 import com.dhivalabs.aquascan.core.vault.KeySource
 import com.dhivalabs.aquascan.core.vault.LibraryKey
 import com.dhivalabs.aquascan.core.vault.Vault
@@ -25,6 +26,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 import kotlin.random.Random
 import kotlin.test.AfterTest
@@ -918,6 +920,19 @@ class DriveTest {
     }
 
     // Sign-in ------------------------------------------------------------------------
+
+    @Test
+    fun theLastPageOfTheSignInOpensThisVeryApp() {
+        val sync = start()
+        val page = AtomicReference("")
+        sync.connect { url ->
+            thread { page.set(URL(parameter(url, "redirect_uri") + "/?state=${parameter(url, "state")}&code=the-code").readText()) }
+            true
+        }
+        until("the page") { page.get().isNotEmpty() }
+        assertTrue("href=\"${BuildConfig.APPLICATION_ID}://drive-connected\"" in page.get(), page.get())
+        until("sign-in", 20) { sync.connected.value }
+    }
 
     @Test
     fun otherConnectionsCannotStopTheSignIn() {

@@ -2,6 +2,7 @@
 package com.dhivalabs.aquascan.cloud
 
 import android.content.SharedPreferences
+import com.dhivalabs.aquascan.BuildConfig
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -49,7 +50,9 @@ internal class DriveAuth(
 ) {
     companion object {
         const val SCOPE = "https://www.googleapis.com/auth/drive.file"
-        const val RETURN_URI = "com.dhivalabs.aquascan://drive-connected"
+
+        /** Opens this very app: the beta and the normal one can both be installed. */
+        const val RETURN_LINK = "${BuildConfig.APPLICATION_ID}://drive-connected"
         private const val SIGN_IN_KEY = "token"
         private const val CLIENT_KEY = "client"
         private const val SIGN_IN_TIMEOUT_MS = 5 * 60 * 1000L
@@ -316,7 +319,7 @@ internal class DriveAuth(
         runCatching {
             respond(
                 s, 200, if (ok) "Almost done" else "Not connected",
-                "<p>$text</p><p><a class=b href=\"$RETURN_URI\">Return to AquaScan</a></p>",
+                "<p>$text</p><p><a class=b href=\"$RETURN_LINK\">Return to AquaScan</a></p>",
             )
         }
         return if (ok) query - "error" else query - "code"

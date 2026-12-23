@@ -124,7 +124,7 @@ class Walk:
             adb("shell", "input keyevent KEYCODE_HOME")
             time.sleep(2)
             adb("shell", "am start -W -a android.intent.action.VIEW -c android.intent.category.BROWSABLE "
-                f"-d com.dhivalabs.aquascan://drive-connected {self.package}")
+                f"-d {self.package}://drive-connected {self.package}")
             self.see("Google Drive")
             self.not_recordable()
             self.back()
