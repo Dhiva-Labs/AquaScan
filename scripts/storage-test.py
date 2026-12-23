@@ -14,26 +14,35 @@ and looks at every file the app keeps. The emulator must allow "adb root"
 import re
 import subprocess
 import sys
+import tempfile
 import time
 
 PKG = "com.dhivalabs.aquascan"
+INPUT = "/data/local/tmp/aquascan-storage-test"
 OLD_DATE = 1_600_000_000
 SDK = 34  # the Android version of the emulator, as an API level
 failures = []
 
 
-def adb(*args: str, data: bytes | None = None, ok: bool = True) -> bytes:
-    p = subprocess.run(["adb", *args], input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
+def adb(*args: str, ok: bool = True) -> bytes:
+    p = subprocess.run(["adb", *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
     if ok and p.returncode:
         sys.exit(f"adb {' '.join(args)} failed: {(p.stderr or p.stdout).decode(errors='replace')}")
     return p.stdout
 
 
 def app(command: str, data: bytes | None = None, ok: bool = True) -> bytes:
-    """Runs a command as the app, in its data folder."""
+    """Runs a command as the app, in its data folder, and feeds it [data]."""
     quoted = command.replace("'", "'\\''")
-    # exec-in and exec-out keep the bytes as they are.
-    return adb("exec-in" if data is not None else "exec-out", f"run-as {PKG} sh -c '{quoted}'", data=data, ok=ok)
+    run = f"run-as {PKG} sh -c '{quoted}'"
+    if data is None:
+        return adb("exec-out", run, ok=ok)  # keeps the bytes as they are
+    # Not with "exec-in": it does not wait for the command, and on Android 8 and 9 nothing arrives.
+    with tempfile.NamedTemporaryFile() as f:
+        f.write(data)
+        f.flush()
+        adb("push", f.name, INPUT)
+    return adb("shell", f"cat {INPUT} | {run}; rm {INPUT}", ok=ok)
 
 
 def files(folder: str) -> list[str]:
@@ -163,10 +172,9 @@ def main() -> None:
     old = two_page_pdf()
     app("mkdir -p files/documents files/originals files/scratch cache")
     app("cat > files/documents/Old.pdf", data=old)
-    # adb does not wait for the last byte, and writing after "touch" would change the date again.
-    if not until(lambda: app("stat -c %s files/documents/Old.pdf").strip() == str(len(old)).encode(), 20):
-        sys.exit("could not write the old PDF")
-    time.sleep(1)
+    size = app("stat -c %s files/documents/Old.pdf").decode().strip()
+    if size != str(len(old)):
+        sys.exit(f"could not write the old PDF: {size} bytes")
     # "touch" on older versions does not know "-d @seconds".
     app(f"TZ=UTC touch -t {time.strftime('%Y%m%d%H%M.%S', time.gmtime(OLD_DATE))} files/documents/Old.pdf")
     app("cat > files/originals/left.jpg", data=b"\xff\xd8\xff left over")

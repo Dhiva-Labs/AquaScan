@@ -81,14 +81,18 @@ def put_picture() -> None:
     file = OUT / PICTURE
     file.write_bytes(picture())
     adb("push", str(file), f"/sdcard/Pictures/{PICTURE}")
-    # The way to have it noticed changed with Android 10.
-    adb("shell", f"content call --uri content://media --method scan_file --arg /sdcard/Pictures/{PICTURE}", ok=False)
-    adb("shell", f"am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Pictures/{PICTURE}", ok=False)
+    # The way to have it noticed changed with Android 10 and 11.
+    said = [adb("shell", command + " 2>&1", ok=False) for command in (
+        f"am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Pictures/{PICTURE}",
+        f"content call --uri content://media --method scan_file --arg /storage/emulated/0/Pictures/{PICTURE}",
+        "content call --uri content://media --method scan_volume --arg external_primary",
+    )]
     for _ in range(30):
-        if PICTURE in adb("shell", "content query --uri content://media/external/images/media --projection _display_name", ok=False):
+        listed = adb("shell", "content query --uri content://media/external/images/media --projection _display_name 2>&1", ok=False)
+        if PICTURE in listed:
             return
         time.sleep(1)
-    print("The phone's list of photos does not have the picture yet", flush=True)
+    print(f"The phone's list of photos does not have the picture: {listed}\n" + "\n".join(said), flush=True)
 
 
 def places(xml: str) -> str:
@@ -157,7 +161,8 @@ class Walk:
         self.tap(rf"Photo taken on .*|{re.escape(PICTURE)}.*", 60)
         if not re.search(pattern("Save PDF"), self.see(r"Save PDF|Add \(1\)|Add|Done|Open|OPEN|Select|SELECT")):
             self.tap(r"Add \(1\)|Add|Done|Open|OPEN|Select|SELECT")
-        self.see("Page 2 of 2.*", 60)
+        # On a small screen, the second page itself is further down.
+        self.see("2 pages", 60)
 
     def copy_a_word(self) -> None:
         """With the text field's own menu and keys, which other clipboard code answers than the Copy button."""
@@ -280,6 +285,10 @@ def main() -> None:
     if len(sys.argv) < 2:
         sys.exit(__doc__)
     OUT.mkdir(exist_ok=True)
+    # The storage test needs root, but the system does not know root as a user of its photos.
+    adb("unroot", ok=False)
+    time.sleep(3)
+    adb("wait-for-device")
     # With buttons instead of gestures, the system leaves the swipes at the edges to the app.
     adb("shell", "cmd overlay enable com.android.internal.systemui.navbar.threebutton", ok=False)
     put_picture()
