@@ -45,15 +45,27 @@ bool view(const Bytes& b, jint w, jint h, jint ch, aq_image_view* out) {
     return true;
 }
 
-// Copies the crop out of Java. An empty quad means the whole photo.
-bool read_quad(JNIEnv* env, jfloatArray arr, float q[8], const float** out) {
+// A camera frame in a direct buffer, possibly with padded rows.
+bool frame(JNIEnv* env, jobject buf, jint w, jint h, jint ch, jint stride, aq_image_view* out) {
+    const uint8_t* p = static_cast<const uint8_t*>(env->GetDirectBufferAddress(buf));
+    const jlong cap = env->GetDirectBufferCapacity(buf);
+    if (!p || w <= 0 || h <= 0 || w > 30000 || h > 30000 || (ch != 1 && ch != 3 && ch != 4) || stride < w * ch) return false;
+    if (static_cast<jlong>(stride) * (h - 1) + static_cast<jlong>(w) * ch > cap) return false;
+    *out = {p, w, h, ch, stride};
+    return true;
+}
+
+// Copies the crop out of Java. No quad means the whole photo.
+bool read_floats(JNIEnv* env, jfloatArray arr, int n, float* q, const float** out) {
     *out = nullptr;
     if (!arr) return true;
-    if (env->GetArrayLength(arr) < 8) return false;
-    env->GetFloatArrayRegion(arr, 0, 8, q);
+    if (env->GetArrayLength(arr) < n) return false;
+    env->GetFloatArrayRegion(arr, 0, n, q);
     *out = q;
     return !env->ExceptionCheck();
 }
+
+constexpr int kSideFloats = 4 * AQ_PAGE_SIDE_POINTS * 2;
 
 }  // namespace
 
@@ -61,13 +73,14 @@ extern "C" {
 
 // Fills size with width, height and channels of the finished page.
 JNIEXPORT jint JNICALL Java_com_dhivalabs_aquascan_core_NativeScan_renderSize(JNIEnv* env, jclass, jint w, jint h, jint ch,
-                                                                              jfloatArray quad, jint turns, jint filter,
-                                                                              jfloat focal, jintArray size) {
-    float q[8];
-    const float* qp;
+                                                                              jfloatArray quad, jfloatArray sides, jint turns,
+                                                                              jint filter, jfloat focal, jintArray size) {
+    float q[8], c[kSideFloats];
+    const float *qp, *cp;
     int out[3];
-    if (!size || env->GetArrayLength(size) < 3 || !read_quad(env, quad, q, &qp)) return AQ_ERR_ARG;
-    const aq_page_spec spec{qp, turns, filter, focal};
+    if (!size || env->GetArrayLength(size) < 3 || !read_floats(env, quad, 8, q, &qp) || !read_floats(env, sides, kSideFloats, c, &cp))
+        return AQ_ERR_ARG;
+    const aq_page_spec spec{qp, turns, filter, focal, cp};
     const int rc = aq_render_size(w, h, ch, &spec, out);
     if (rc != AQ_OK) return rc;
     const jint v[3] = {out[0], out[1], out[2]};
@@ -76,12 +89,12 @@ JNIEXPORT jint JNICALL Java_com_dhivalabs_aquascan_core_NativeScan_renderSize(JN
 }
 
 JNIEXPORT jint JNICALL Java_com_dhivalabs_aquascan_core_NativeScan_render(JNIEnv* env, jclass, jbyteArray px, jint w, jint h,
-                                                                          jint ch, jfloatArray quad, jint turns, jint filter,
-                                                                          jfloat focal, jbyteArray dst) {
-    float q[8];
-    const float* qp;
-    if (!read_quad(env, quad, q, &qp)) return AQ_ERR_ARG;
-    const aq_page_spec spec{qp, turns, filter, focal};
+                                                                          jint ch, jfloatArray quad, jfloatArray sides, jint turns,
+                                                                          jint filter, jfloat focal, jbyteArray dst) {
+    float q[8], c[kSideFloats];
+    const float *qp, *cp;
+    if (!read_floats(env, quad, 8, q, &qp) || !read_floats(env, sides, kSideFloats, c, &cp)) return AQ_ERR_ARG;
+    const aq_page_spec spec{qp, turns, filter, focal, cp};
     Bytes src(env, px, false), out(env, dst, true);
     aq_image_view v;
     if (!view(src, w, h, ch, &v) || !out.data()) return AQ_ERR_ARG;
@@ -93,7 +106,7 @@ JNIEXPORT jint JNICALL Java_com_dhivalabs_aquascan_core_NativeScan_warp(JNIEnv* 
                                                                         jbyteArray dst) {
     float q[8];
     const float* qp;
-    if (!quad || !read_quad(env, quad, q, &qp)) return AQ_ERR_ARG;
+    if (!quad || !read_floats(env, quad, 8, q, &qp)) return AQ_ERR_ARG;
     Bytes src(env, px, false), out(env, dst, true);
     aq_image_view v;
     if (!view(src, w, h, ch, &v) || !out.data()) return AQ_ERR_ARG;
@@ -106,6 +119,50 @@ JNIEXPORT jint JNICALL Java_com_dhivalabs_aquascan_core_NativeScan_shrink(JNIEnv
     aq_image_view v;
     if (!view(src, w, h, ch, &v) || !out.data()) return AQ_ERR_ARG;
     return aq_shrink_into(v, ow, oh, och, out.data(), out.size());
+}
+
+// Page finder: photo -> network input. dst is a direct buffer of
+// AQ_PAGE_INPUT_FLOATS native floats. The photo is a byte[] or, for camera
+// frames, a direct buffer (exactly one of px and buf is given).
+JNIEXPORT jint JNICALL Java_com_dhivalabs_aquascan_core_NativeScan_pageInput(JNIEnv* env, jclass, jbyteArray px, jobject buf, jint w,
+                                                                             jint h, jint ch, jint stride, jobject dst) {
+    float* out = dst ? static_cast<float*>(env->GetDirectBufferAddress(dst)) : nullptr;
+    if (!out || env->GetDirectBufferCapacity(dst) < static_cast<jlong>(AQ_PAGE_INPUT_FLOATS * sizeof(float))) return AQ_ERR_ARG;
+    aq_image_view v;
+    if (buf) {
+        if (!frame(env, buf, w, h, ch, stride, &v)) return AQ_ERR_ARG;
+        return aq_page_input(v, out);
+    }
+    Bytes src(env, px, false);
+    if (!view(src, w, h, ch, &v)) return AQ_ERR_ARG;
+    return aq_page_input(v, out);
+}
+
+// Network output -> page. Fills out with quad (8), sides (136), confidence,
+// bend and the cut-off sides as a number (147 values in all).
+JNIEXPORT jint JNICALL Java_com_dhivalabs_aquascan_core_NativeScan_pageFind(JNIEnv* env, jclass, jbyteArray px, jobject buf, jint w,
+                                                                            jint h, jint ch, jint stride, jobject maps, jfloat score,
+                                                                            jboolean refine, jfloatArray out) {
+    const float* m = maps ? static_cast<const float*>(env->GetDirectBufferAddress(maps)) : nullptr;
+    if (!m || env->GetDirectBufferCapacity(maps) < static_cast<jlong>(AQ_PAGE_MAP_FLOATS * sizeof(float))) return AQ_ERR_ARG;
+    if (!out || env->GetArrayLength(out) < 8 + kSideFloats + 3) return AQ_ERR_ARG;
+    aq_page page;
+    int rc;
+    aq_image_view v;
+    if (buf) {
+        if (!frame(env, buf, w, h, ch, stride, &v)) return AQ_ERR_ARG;
+        rc = aq_page_find(v, m, score, refine, &page);
+    } else {
+        Bytes src(env, px, false);
+        if (!view(src, w, h, ch, &v)) return AQ_ERR_ARG;
+        rc = aq_page_find(v, m, score, refine, &page);
+    }
+    if (rc != AQ_OK) return rc;
+    const float rest[3] = {page.confidence, page.bend, static_cast<float>(page.cut)};
+    env->SetFloatArrayRegion(out, 0, 8, page.quad);
+    env->SetFloatArrayRegion(out, 8, kSideFloats, &page.sides[0][0][0]);
+    env->SetFloatArrayRegion(out, 8 + kSideFloats, 3, rest);
+    return AQ_OK;
 }
 
 #ifdef __ANDROID__

@@ -35,7 +35,20 @@ _lib.raster_grid.argtypes = [_fp, _fp] + [ctypes.c_int] * 4 + [_fp] * 4
 
 cv2.setNumThreads(1)
 
-FONTS = [f for f in glob.glob("/usr/share/fonts/**/*.?tf", recursive=True) if "Emoji" not in f and "Symbol" not in f]
+
+def _latin(path):
+    """False for fonts of other scripts: they would print every English word as empty boxes."""
+    try:
+        f = ImageFont.truetype(path, 24)
+        box = [bytes(f.getmask(c)) for c in "\uffff\U000effff"]
+        ink = [bytes(f.getmask(c)) for c in "aegkmt037"]
+        return len(set(ink)) == len(ink) and not set(ink) & set(box)
+    except Exception:  # broken or odd font
+        return False
+
+
+FONTS = [f for f in sorted(glob.glob("/usr/share/fonts/**/*.?tf", recursive=True))
+         if not any(n in f for n in ("Emoji", "Symbol", "D050000L")) and _latin(f)]
 WORDS = ("the of and to in is that for it as was with be by on not he his but at are this have from or had an they which one "
          "you were all her she there would their we him been has when who will no more if out so up said what its about than "
          "into them can only other time new some could these two may first then do any like my now over such our man me even "
@@ -280,6 +293,18 @@ def procedural_background(rng, h, w):
     return np.clip(img, 0, 255).astype(np.uint8)
 
 
+_pictures, _sheets = {}, {}    # filled by preload(), read by every worker
+
+
+def preload(folder):
+    """Reads all pictures once. Called before the workers start, so they share one copy in memory."""
+    b, r = Backgrounds(folder), RealSheets(folder)
+    for f in b.files + b.rooms:
+        b.load(f)
+    for f in r.files:
+        r.load(f)
+
+
 class Backgrounds:
     """Photos from a folder (CC0 only, see README) mixed with procedural ones.
 
@@ -288,10 +313,12 @@ class Backgrounds:
     def __init__(self, folder=None):
         find = lambda d: sorted(glob.glob(os.path.join(folder, d, "**", "*.jpg"), recursive=True)) if folder else []
         self.files, self.rooms = find("textures"), find("scenes")
-        self.cache = {}
+        self.cache = _pictures
 
     def _photo(self, rng, files):
-        f = files[rng.integers(len(files))]
+        return self.load(files[rng.integers(len(files))])
+
+    def load(self, f):
         im = self.cache.get(f)
         if im is None:
             im = cv2.cvtColor(cv2.imread(f), cv2.COLOR_BGR2RGB)
@@ -529,6 +556,85 @@ def draw_clutter(rng, bg, h, w, tex, back, sheets=True, page=None):
     return img
 
 
+def draw_desk(rng, img, h, w, back):
+    """A desk or tray whose edges and rounded corners are in view: a large, plain, often pale
+    shape with straight sides that is not the page."""
+    n = 256
+    half = rng.uniform(.42, 1.0, 2) * [w, h * rng.uniform(.6, 1)]
+    ang = rng.normal(0, .22) + (np.pi / 2 if rng.random() < .3 else 0)
+    R = np.array([[np.cos(ang), np.sin(ang)], [-np.sin(ang), np.cos(ang)]])
+    far = rng.uniform(.55, 1)     # the far edge looks shorter
+    q = np.array([[-far, -1], [far, -1], [1, 1], [-1, 1]]) * half
+    q = (q @ R + [w / 2, h / 2] + rng.normal(0, .16, 2) * [w, h]).astype(np.float32)
+    H_ = cv2.getPerspectiveTransform(np.float32([[0, 0], [n, 0], [n, n], [0, n]]), q)
+    m = np.zeros((n, n), np.float32)
+    k = int(rng.choice([1, 6, 16, 36, 60]))
+    cv2.rectangle(m, (k, 0), (n - 1 - k, n - 1), 1.0, -1)
+    cv2.rectangle(m, (0, k), (n - 1, n - 1 - k), 1.0, -1)
+    for x in (k, n - 1 - k):
+        for y in (k, n - 1 - k):
+            cv2.circle(m, (x, y), k, 1.0, -1, cv2.LINE_AA)
+    m = np.clip(cv2.warpPerspective(m, H_, (w, h), flags=cv2.INTER_LINEAR), 0, 1)
+    img = img.astype(np.float32) * rng.uniform(.25, 1)
+    img = img * (1 - rng.uniform(.1, .7) * _soft(rng, m, rng.uniform(4, 30)))[..., None]
+    t = int(rng.integers(0, 16))
+    if t:                         # its thickness
+        band = np.maximum.reduce([np.roll(m, i, 0) for i in range(0, t + 1, 2)] + [m])
+        img = img * (1 - band[..., None]) + _colour(rng) * rng.uniform(.3, 1) * band[..., None]
+    c = rng.random()
+    if c < .6:
+        top = np.ones((h, w, 3), np.float32) * (rng.uniform(170, 252) + rng.normal(0, 7, 3))
+        top += (_noise(rng, h, w, (rng.uniform(2, 60), rng.uniform(2, 60)))[..., None] - .5) * rng.uniform(0, 14)
+    elif c < .85:
+        top = back.patch(rng, h, w).astype(np.float32)
+    else:
+        top = np.ones((h, w, 3), np.float32) * _colour(rng)
+    return img * (1 - m[..., None]) + top * m[..., None]
+
+
+def draw_under(rng, img, h, w, tex, page):
+    """Other sheets that stick out from under the page."""
+    (cx, cy), (a, b), ang = cv2.minAreaRect(page)
+    for _ in range(int(rng.integers(1, 5))):
+        k = rng.uniform(.75, 1.1)
+        c = np.array([cx, cy]) + rng.normal(0, .28, 2) * [a, b]
+        box = cv2.boxPoints(((float(c[0]), float(c[1])), (float(a * k), float(b * k)), float(ang + rng.normal(0, 14)))).astype(np.float32)
+        m = np.zeros((h, w), np.float32)
+        cv2.fillConvexPoly(m, box.astype(np.int32), 1.0, cv2.LINE_AA)
+        img = img * (1 - rng.uniform(.1, .5) * _soft(rng, m, rng.uniform(1, 6)))[..., None]
+        t = tex(rng)
+        if (t.shape[0] > t.shape[1]) != (b > a):
+            t = t.transpose(1, 0, 2)
+        src = np.float32([[0, 0], [t.shape[1], 0], [t.shape[1], t.shape[0]], [0, t.shape[0]]])
+        ob = cv2.warpPerspective(t, cv2.getPerspectiveTransform(src, box), (w, h), flags=cv2.INTER_AREA, borderMode=cv2.BORDER_REPLICATE).astype(np.float32)
+        img = img * (1 - m[..., None]) + ob * rng.uniform(.7, 1) * m[..., None]
+    return img
+
+
+def draw_over(rng, img, h, w, most=3):
+    """Cables, pens and rulers lying over the page."""
+    for _ in range(int(rng.integers(1, most + 1))):
+        a, b = rng.uniform([0, 0], [w, h], (2, 2))
+        r = rng.uniform(1.2, 5.5)
+        if rng.random() < .6:     # cable
+            pts = np.stack([a, *(rng.uniform([-.1 * w, -.1 * h], [1.1 * w, 1.1 * h], (3, 2))), b])
+            t = np.linspace(0, 1, 60)[:, None]
+            c = [1, 4, 6, 4, 1]
+            line = sum(c[i] * t ** i * (1 - t) ** (4 - i) * pts[i] for i in range(5))
+        else:                     # pen
+            r *= 1.5
+            line = np.stack([a, a + (b - a) / (np.linalg.norm(b - a) + 1e-6) * rng.uniform(.2, .5) * w])
+        q = np.round(line * 16).astype(np.int32)
+        m, hi = np.zeros((h, w), np.float32), np.zeros((h, w), np.float32)
+        cv2.polylines(m, [q], False, 1.0, max(1, int(2 * r)), cv2.LINE_AA, 4)
+        cv2.polylines(hi, [q - int(6 * r)], False, 1.0, max(1, int(r * .7)), cv2.LINE_AA, 4)
+        sh = np.roll(_soft(rng, m, r * .8), (int(r), int(rng.integers(-3, 4))), (0, 1))
+        img = img * (1 - rng.uniform(.1, .5) * sh)[..., None]
+        col = _colour(rng) * rng.uniform(.1, 1) if rng.random() < .5 else np.ones(3) * rng.choice([12, 30, 60, 225, 245])
+        img = img * (1 - m[..., None]) + (col + hi[..., None] * rng.uniform(0, 90)) * m[..., None]
+    return img
+
+
 def draw_window(rng, img, h, w, bars):
     """A blown-out window or a lit screen: bright and straight-edged, but not a page."""
     c = rng.uniform([0, 0], [w, h])
@@ -613,14 +719,16 @@ class RealSheets:
 
     def __init__(self, folder=None):
         self.files = sorted(glob.glob(os.path.join(folder, "sheets", "*.npz"))) if folder else []
-        self.cache = {}
+        self.cache = _sheets
 
-    def pose(self, rng, w, h, cover):
-        f = self.files[rng.integers(len(self.files))]
+    def load(self, f):
         if f not in self.cache:
             d = np.load(f)
             self.cache[f] = (d["photo"], d["grid"].astype(np.float64))
-        photo, grid = self.cache[f]
+        return self.cache[f]
+
+    def pose(self, rng, w, h, cover):
+        photo, grid = self.load(self.files[rng.integers(len(self.files))])
         pts = grid.reshape(-1, 2)
         ring = np.concatenate([grid[0], grid[1:, -1], grid[-1, -2::-1], grid[-2:0:-1, 0]]).astype(np.float32)
         white = np.zeros(photo.shape, np.uint8)
@@ -650,11 +758,48 @@ class Generator:
         rng = np.random.default_rng(seed)
         self.back = Backgrounds(textures)
         self.sheets = RealSheets(textures)
-        self.pages = [page_texture(rng) for _ in range(bank)]
+        self.pages = [self.new_page(rng) for _ in range(bank)]
+        self.desks = .3       # share of scenes with a desk's edges in view
+        self.photos = False   # also return the scene at the size it was drawn, for tests
+
+    def with_photo(self, rng, out, img):
+        if self.photos:
+            sharp = cv2.GaussianBlur(img.astype(np.float32), (0, 0), rng.uniform(.4, 1.2))
+            out["photo"] = np.clip(sharp + rng.normal(0, rng.uniform(1, 5), img.shape), 0, 255).astype(np.uint8)
+        return out
+
+    def new_page(self, rng):
+        t = page_texture(rng)
+        h, w = t.shape[:2]
+        q = rng.random()
+        if q < .06:               # a dark poster with a little light in it
+            dark = np.ones((h, w, 3), np.float32) * _colour(rng) * rng.uniform(.03, .5)
+            if rng.random() < .5:
+                dark = dark * .4 + self.back.patch(rng, h, w).astype(np.float32) * rng.uniform(.1, .5)
+            t = np.clip(dark, 0, 255).astype(np.uint8)
+            for _ in range(int(rng.integers(1, 6))):
+                bh, bw = int(h * rng.uniform(.02, .3)), int(w * rng.uniform(.15, .9))
+                y, x = int(rng.integers(0, h - bh)), int(rng.integers(0, w - bw))
+                if rng.random() < .4:
+                    t[y:y + bh, x:x + bw] = np.clip(_colour(rng) * rng.uniform(.8, 1.4) + 30, 0, 255).astype(np.uint8)
+                else:
+                    im = Image.fromarray(t)
+                    ImageDraw.Draw(im).text((x, y), _text_line(rng, 20), font=_font(rng, int(np.clip(bh, 10, 90))), fill=tuple(int(v) for v in rng.integers(170, 256, 3)))
+                    t = np.asarray(im).copy()
+        elif q < .22:             # a picture or a dark area that runs to the edge of the paper
+            y0, y1 = (0, h) if rng.random() < .35 else sorted((rng.choice([0, h]), int(h * rng.uniform(.15, .85))))
+            x0, x1 = (0, w) if y1 - y0 < h and rng.random() < .75 else sorted((rng.choice([0, w]), int(w * rng.uniform(.2, .8))))
+            if rng.random() < .6:
+                pic = self.back.patch(rng, h, w).astype(np.float32) * rng.uniform(.3, 1)
+            else:
+                pic = np.ones((h, w, 3), np.float32) * _colour(rng) * rng.uniform(.1, 1)
+            t = t.copy()
+            t[y0:y1, x0:x1] = np.clip(pic, 0, 255).astype(np.uint8)[y0:y1, x0:x1]
+        return t
 
     def tex(self, rng):
         if rng.random() < .03:
-            self.pages[rng.integers(len(self.pages))] = page_texture(rng)
+            self.pages[rng.integers(len(self.pages))] = self.new_page(rng)
         return self.pages[rng.integers(len(self.pages))]
 
     def scene(self, rng):
@@ -662,6 +807,9 @@ class Generator:
         r = rng.random()
         kind = 1 if r < .10 else (2 if r < .14 else 0)
         bg = self.back.surface(rng, h, w, .55 if kind == 1 else .2)
+        desk = rng.random() < self.desks
+        if desk:
+            bg = draw_desk(rng, bg, h, w, self.back)
         sides = np.full((4, 33, 2), np.nan, np.float32)
         empty = np.zeros((H, W), np.uint8)
         hand = None
@@ -669,12 +817,15 @@ class Generator:
             img = draw_clutter(rng, bg, h, w, self.tex, self.back, sheets=False)
             if rng.random() < .25:
                 img = draw_window(rng, img, h, w, True)
+            if rng.random() < .12:
+                img = draw_over(rng, img, h, w)
             img = img * light(rng, h, w)[..., None]
             if rng.random() < .2:
                 fake = np.stack([np.linspace([0, 0], [w, h], 33)] * 4)
                 img, hand = draw_fingers(rng, img, fake, w, h)
             small = cv2.resize(np.clip(img, 0, 255).astype(np.float32), (W, H), interpolation=cv2.INTER_AREA)
-            return dict(image=degrade(rng, small), mask=empty, edge=empty, corner=empty, hand=_small(hand), sides=sides, kind=1)
+            out = dict(image=degrade(rng, small), mask=empty, edge=empty, corner=empty, hand=_small(hand), sides=sides, kind=1)
+            return self.with_photo(rng, out, img)
         t = self.tex(rng)
         if rng.random() < .5:
             t = t[:, ::-1]
@@ -686,7 +837,7 @@ class Generator:
         use_real = kind == 0 and self.sheets.files and 1.1 < aspect < 1.7 and rng.random() < .3
         for _ in range(20):
             c = rng.random()
-            cover = rng.uniform(1.9, 3.0) if kind == 2 else rng.uniform(*((.27, .5) if c < .16 else (.5, .98) if c < .82 else (.98, 1.35)))
+            cover = rng.uniform(1.9, 3.0) if kind == 2 else rng.uniform(*((.27, .5) if c < (.4 if desk else .16) else (.5, .98) if c < .82 else (.98, 1.35)))
             got = None
             if use_real:
                 X, real = self.sheets.pose(rng, w, h, cover)
@@ -704,6 +855,9 @@ class Generator:
         else:
             return self.scene(rng)
         img = draw_clutter(rng, bg, h, w, self.tex, self.back, page=ring)
+        messy = rng.random() < (.3 if desk else .05)     # a full desk: sheets under the page, cables and pens on it
+        if messy:
+            img = draw_under(rng, img, h, w, self.tex, ring)
         if rng.random() < .1:
             img = draw_window(rng, img, h, w, rng.random() < .5)
         if real is None:
@@ -744,6 +898,8 @@ class Generator:
         if rng.random() < .25:   # the bright cut edge of the paper
             e = np.clip(cv2.GaussianBlur(cov, (0, 0), 1.2) - cv2.erode(cov, np.ones((3, 3))), 0, 1)[..., None] * cov[..., None]
             img += e * rng.uniform(-60, 60)
+        if rng.random() < (.8 if messy else .1):
+            img = draw_over(rng, img, h, w, 6 if messy else 3)
         S = [X[0, :, :2], X[:, -1, :2], X[-1, ::-1, :2], X[::-1, 0, :2]]
         for i, c in enumerate(S):
             q = np.linspace(0, len(c) - 1, 33)
@@ -755,7 +911,7 @@ class Generator:
         sides /= SS
         out = dict(image=degrade(rng, small), hand=_small(hand), sides=sides, kind=kind)
         out.update(targets(sides, cov))
-        return out
+        return self.with_photo(rng, out, img)
 
 
 def _small(hand):

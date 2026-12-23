@@ -4,7 +4,10 @@ package com.dhivalabs.aquascan.data
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.BitmapRegionDecoder
+import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.ColorSpace
+import android.graphics.PorterDuff
 import android.graphics.Rect
 import android.os.Build
 import androidx.exifinterface.media.ExifInterface
@@ -95,6 +98,7 @@ object Images {
         }
         val bmp = BitmapFactory.decodeByteArray(s.bytes, 0, s.bytes.size, options(sample))?.argb() ?: return null
         try {
+            bmp.onWhite()
             return upright(bmp.width, bmp.height, s.turns) { NativeBitmaps.place(bmp, bmp.height, 0, bmp.height, s.turns, it) }
         } finally {
             bmp.recycle()
@@ -124,6 +128,7 @@ object Images {
                     if (part == null || part.config != Bitmap.Config.ARGB_8888 || part.width != w || part.height < rows) return null
                     if (part !== strip) strip?.recycle()
                     strip = part
+                    part.onWhite()
                     rc = NativeBitmaps.place(part, rows, y, h, s.turns, dst)
                     y += rows
                 }
@@ -147,7 +152,12 @@ object Images {
     /** Photos with more than 8 bits per colour may ignore the requested format. */
     private fun Bitmap.argb(): Bitmap {
         if (config == Bitmap.Config.ARGB_8888) return this
-        return copy(Bitmap.Config.ARGB_8888, false).also { recycle() }
+        return copy(Bitmap.Config.ARGB_8888, true).also { recycle() }
+    }
+
+    /** Puts white paper behind a picture with transparent parts, which would turn black otherwise. */
+    private fun Bitmap.onWhite() {
+        if (hasAlpha() && isMutable) Canvas(this).drawColor(Color.WHITE, PorterDuff.Mode.DST_OVER)
     }
 
     /** Lets [fill] write a [w] x [h] photo into a new RGB image that is [turns] quarter turns further. */

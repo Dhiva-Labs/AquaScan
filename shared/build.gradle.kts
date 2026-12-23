@@ -52,6 +52,8 @@ tasks.named<Test>("desktopTest") {
     environment("ORT_DISABLE_TELEMETRY", "1")
     systemProperty("java.library.path", nativeDir.asFile.path)
     System.getenv("AQ_OCR_MODELS")?.let { systemProperty("aquascan.ocrModels", it) }
+    val pageModel = System.getenv("AQ_PAGE_MODEL") ?: rootProject.file("androidApp/src/main/assets/models/pagenet.onnx").path
+    systemProperty("aquascan.pageModel", pageModel)
     systemProperty("aquascan.testOutput", layout.buildDirectory.dir("test-output").get().asFile.path)
     testLogging {
         events("passed", "failed", "skipped")

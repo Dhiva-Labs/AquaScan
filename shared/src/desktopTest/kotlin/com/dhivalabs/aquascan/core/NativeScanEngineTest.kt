@@ -175,8 +175,18 @@ class NativeScanEngineTest {
     fun renderRejectsBrokenCrops() {
         val img = photo()
         val nan = Quad(Point(Float.NaN, 0f), Point(1f, 0f), Point(1f, 1f), Point(0f, 1f))
-        val line = Quad(Point(0f, 0f), Point(.5f, .5f), Point(1f, 1f), Point(.2f, .2f))
-        for (q in listOf(nan, line)) assertFailsWith<AquaScanException> { engine.render(img, PageEdit(crop = q)) }
+        assertFailsWith<AquaScanException> { engine.render(img, PageEdit(crop = nan)) }
+        // Corners dragged across each other must never close the app.
+        val whole = Quad.fullFrame(1, 1)
+        for (i in 0 until 4) for (p in whole.corners + Point(.5f, .5f) + Point(.9f, .8f) + Point(.2f, .1f)) {
+            val q = whole.withCorner(i, p)
+            val page = engine.render(img, PageEdit(crop = q))
+            if (q.isSheet) assertTrue(page.width > 100 && page.height > 100, "$q")
+        }
+        assertTrue(whole.isSheet)
+        assertTrue(!whole.withCorner(0, Point(.6f, .6f)).isSheet)
+        assertTrue(!Quad(Point(0f, 0f), Point(.5f, .5f), Point(1f, 1f), Point(.2f, .2f)).isSheet)
+        assertTrue(!Quad(Point(1f, 0f), Point(0f, 0f), Point(0f, 1f), Point(1f, 1f)).isSheet)
         assertTrue(NativeScan.warp(img.pixels, 9999, 9999, 3, truth.toArray(), 10, 10, ByteArray(300)) < 0)
         assertTrue(NativeScan.warp(img.pixels, img.width, img.height, 3, truth.toArray(), 100, 100, ByteArray(10)) < 0)
     }
