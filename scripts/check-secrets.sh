@@ -5,9 +5,10 @@
 #
 #   ./scripts/check-secrets.sh
 #
-# To run it before every commit, when it can still keep a file private:
+# To run it before every commit, when it can still keep a file private, copy it
+# (a link would do nothing on a branch without this script):
 #
-#   ln -s ../../scripts/check-secrets.sh .git/hooks/pre-commit
+#   cp scripts/check-secrets.sh "$(git rev-parse --git-path hooks)/pre-commit"
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 bad=0
@@ -73,6 +74,13 @@ fi
 if [ "$bad" = 0 ]; then
   echo "No secrets, photos or documents found."
 else
-  echo "If this is in a commit that was never pushed: git reset --soft HEAD~1, git restore --staged FILE, and commit again."
+  cat <<'END'
+
+- To take a file out of the last commit, if it was never pushed:
+  git reset --soft HEAD~1, git restore --staged FILE, and commit again.
+  For an older commit, do the same in git rebase -i, where that commit is marked "edit".
+- If you looked at it and it is harmless, commit with --no-verify and add the file or
+  the commit to the lists in scripts/check-secrets.sh.
+END
 fi
 exit "$bad"

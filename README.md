@@ -35,7 +35,7 @@ The `shared` Kotlin Multiplatform module sits on top of the core:
 
 ## Build and test
 
-Needs CMake 3.18+, a C++17 compiler and zlib.
+Needs CMake 3.20+, a C++17 compiler and zlib.
 
 ```sh
 cd core
@@ -57,20 +57,25 @@ them once, with Python 3.11, or the app is built without text recognition and be
 `assembleOfflineBeta` makes an optimised app with test keys, `assembleOfflineRelease` one for a store:
 
 ```sh
-pip install --require-hashes --only-binary :all: -r scripts/ocr-requirements.txt
-python scripts/fetch-ocr-models.py
+python3.11 -m venv .venv
+.venv/bin/pip install --require-hashes --only-binary :all: -r scripts/ocr-requirements.txt
+.venv/bin/python scripts/fetch-ocr-models.py
 ./gradlew :androidApp:assembleOfflineBeta
 ```
 
 Before you give an APK to anyone, let the script check that it holds only what it should, as CI does.
-It needs Python 3 and `readelf`, which is part of binutils:
+It needs Python 3, and `readelf` or `ANDROID_HOME` with the NDK:
 
 ```sh
 python3 scripts/check-apk.py offline release androidApp/build/outputs/apk/offline/beta/*.apk
 ```
 
-Test photos hold personal data. `ln -s ../../scripts/check-secrets.sh .git/hooks/pre-commit` keeps
-photos, documents and keys out of your commits.
+Test photos hold personal data. This keeps photos, documents and keys out of your commits (copy it
+again when the script changes):
+
+```sh
+cp scripts/check-secrets.sh "$(git rev-parse --git-path hooks)/pre-commit"
+```
 
 Try it on your own photos (PPM or PGM for now; convert with any image tool):
 

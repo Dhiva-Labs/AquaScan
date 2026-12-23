@@ -17,9 +17,12 @@
 - Nothing else is packed: no photo, no key, no file nobody expects. The text
   recognition models are there.
 
-Everything is read from the APK itself. Needs readelf (binutils).
+Everything is read from the APK itself. Needs readelf, or ANDROID_HOME with an NDK.
 """
+import glob
+import os
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -235,6 +238,15 @@ def check_contents(path, release):
         expect(not strange, f"code from unknown libraries: {sorted(strange.values())[:100]}")
 
 
+def readelf(*args):
+    sdk = os.environ.get("ANDROID_HOME", "")
+    ndk = sorted(glob.glob(f"{sdk}/ndk/*/toolchains/llvm/prebuilt/*/bin/llvm-readelf"))
+    tool = shutil.which("readelf") or shutil.which("llvm-readelf") or (ndk[-1] if ndk else None)
+    if not tool:
+        sys.exit("readelf was not found: install binutils, or set ANDROID_HOME to an Android SDK with an NDK")
+    return subprocess.run([tool, *args], capture_output=True, text=True, check=True).stdout
+
+
 def check_native(path):
     seen = set()
     with zipfile.ZipFile(path) as apk, tempfile.TemporaryDirectory() as tmp:
@@ -251,12 +263,12 @@ def check_native(path):
             abi, lib = entry.split("/")[1:]
             seen.add((abi, lib))
             file = apk.extract(entry, tmp)
-            out = subprocess.run(["readelf", "-lW", "-dW", file], capture_output=True, text=True, check=True).stdout
+            out = readelf("-lW", "-dW", file)
             expect("GNU_RELRO" in out, f"{entry}: no RELRO")
             expect(re.search(r"BIND_NOW|FLAGS_1.*NOW", out), f"{entry}: lazy binding")
             expect("TEXTREL" not in out, f"{entry}: text relocations")
             if lib == "libaquascan_jni.so":
-                symbols = subprocess.run(["readelf", "--dyn-syms", "-W", file], capture_output=True, text=True, check=True).stdout
+                symbols = readelf("--dyn-syms", "-W", file)
                 expect("__stack_chk_fail" in symbols, f"{entry}: no stack protector")
             stack = re.search(r"GNU_STACK.*", out)
             expect(stack and "RWE" not in stack.group(), f"{entry}: executable stack")

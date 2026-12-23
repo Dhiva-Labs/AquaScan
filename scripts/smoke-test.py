@@ -8,8 +8,9 @@ For each APK: installs it on its own, opens the settings (and the Google Drive
 dialog in the cloud build), scans a page, reads its text and saves it as a PDF.
 Fails when a step is not reached, when the app crashed or restarted, or when
 its windows can be recorded. This is the only test of the optimised builds, in
-which a missing class or native method shows only when it is used. The screens
-it saw are kept in smoke/.
+which a missing class or native method shows only when it is used. The emulator's
+camera sees a room without any text, so how well text is read is not tested here.
+The screens it saw are kept in smoke/.
 """
 import pathlib
 import re
@@ -83,13 +84,13 @@ class Walk:
 
     def scroll_to(self, label: str, neighbour: str) -> None:
         """Moves the row that [neighbour] is in to the left until [label] shows."""
-        for ms in (400, 1500, 400, 1500, 3000):
-            xml = self.see(f"{neighbour}|{label}")
-            if re.search(pattern(label), xml):
+        for _ in range(8):
+            if re.search(pattern(label), self.see(f"{neighbour}|{label}")):
                 return
+            # Not on the text itself: at the very bottom of the screen, the system takes
+            # a swipe for its own gesture. Above the text is the icon.
             x, y = self.middle(neighbour)
-            print(f"{self.name}: swipe from {x},{y} in {ms} ms\n{places(xml)}", flush=True)
-            adb("shell", f"input swipe {x} {y} 10 {y} {ms}")
+            adb("shell", f"input swipe {x} {y - 30} 10 {y - 30} 600")
             time.sleep(1)
 
     def back(self) -> None:
@@ -162,6 +163,8 @@ def main() -> None:
     if len(sys.argv) < 2:
         sys.exit(__doc__)
     OUT.mkdir(exist_ok=True)
+    # With buttons instead of gestures, the system leaves the swipes at the edges to the app.
+    adb("shell", "cmd overlay enable com.android.internal.systemui.navbar.threebutton", ok=False)
     failed = 0
     for apk in sys.argv[1:]:
         walk = Walk(apk)
