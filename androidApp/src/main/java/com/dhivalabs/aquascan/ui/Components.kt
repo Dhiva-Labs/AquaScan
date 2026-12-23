@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package com.dhivalabs.aquascan.ui
 
+import android.view.View
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
@@ -63,6 +64,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -79,6 +81,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -339,6 +342,17 @@ fun SwitchRow(title: String, hint: String?, checked: Boolean, modifier: Modifier
         }
         Switch(checked = checked, onCheckedChange = null)
     }
+}
+
+/**
+ * For every dialog and sheet with a text field: keeps what is typed there from
+ * password managers. They are windows of their own, which what MainActivity
+ * sets for its window does not reach.
+ */
+@Composable
+fun NoAutofill() {
+    val view = LocalView.current
+    SideEffect { view.rootView.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS }
 }
 
 /** The words of a dialog. They scroll when large text leaves too little room. */

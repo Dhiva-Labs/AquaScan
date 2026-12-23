@@ -84,7 +84,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         // Documents are private: keep them out of screenshots and the recents preview.
         window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
-        // Nothing here is for a password manager, which would be handed the text on the screen.
+        // Nothing here is for a password manager, which would be handed the text on the screen. See also NoAutofill.
         window.decorView.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
         setContent {
             val dark = isDarkTheme(vm.settings)
@@ -188,7 +188,9 @@ private fun App(vm: ScanViewModel) {
         // The library and an unfinished scan are read first, so the app opens where it was left.
         if (vm.ready) CompositionLocalProvider(LocalSnackbar provides snackbar) { Screens(vm) }
     }
-    if (vm.rereading != null) RereadDialog(onAnswer = { vm.answerRereading(it) })
+    if (vm.rereading != null) {
+        RereadDialog(onAnswer = { vm.answerRereading(it) }, onOpen = if (vm.screen == Screen.Text) null else ({ vm.openTextAsItIs() }))
+    }
     val work = vm.work
     if (work != null) {
         // Quick jobs end before the dialog would only flash; touches are blocked from the start.

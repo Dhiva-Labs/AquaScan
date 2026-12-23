@@ -104,27 +104,32 @@ class Storage(context: Context) {
 
     /**
      * Encrypts what was stored of the unfinished scan while the secure storage
-     * did not work: its [photos], its draft and its text. Slow. Drafts and
-     * text must not be written meanwhile.
+     * did not work: its [photos], its draft and its text, and what is put
+     * aside. Slow. Drafts and text must not be written meanwhile.
      */
     fun protectScan(photos: Collection<String>) {
-        if (vault.encrypts) for (f in photos.map { original(it) } + draft + openText) runCatching { vault.sealExisting(f, names) }
+        if (!vault.encrypts) return
+        val aside = root.listFiles { f -> f.name.startsWith("draft-") || f.name.startsWith("text-") }.orEmpty()
+        for (f in photos.map { original(it) } + draft + openText + aside) runCatching { vault.sealExisting(f, names) }
     }
 
     // The unfinished scan ---------------------------------------------------------
 
     private val draft = File(root, "draft")
 
-    /** What was found of unfinished scans, oldest first (see Draft). */
+    /** An unfinished scan as it was stored: its draft (see Draft), and the text read from it if that was open. */
+    class Stored(val draft: String, val text: String?)
+
+    /** What was found of unfinished scans, oldest first. */
     class Drafts(
-        val texts: List<String>,
+        val scans: List<Stored>,
         /** One has just been put aside because it could not be opened. */
         val putAside: Boolean,
         /** One is still waiting for its key: its photos are unknown, so none may be cleaned up. */
         val waiting: Boolean,
         /** One was damaged, so nobody can say which pages its photos were. Not reported while another is [waiting]. */
         val damaged: Boolean,
-        /** Files that [texts] came from besides the current draft; delete them once their pages are stored elsewhere. */
+        /** Files that [scans] came from besides the current ones; delete them once their content is stored elsewhere. */
         val old: List<File>,
     )
 
@@ -133,11 +138,12 @@ class Storage(context: Context) {
      * at the time. The phone's secure storage can be out of reach for a while;
      * such a draft is put aside, so that a new scan does not replace it, and
      * tried again at every start for a month. A damaged one is put aside too:
-     * the photos it named are looked after once no other draft is waiting.
+     * the photos it named are looked after once no other draft is waiting. The
+     * text read from a scan goes the same way as its draft.
      */
     fun readDrafts(): Drafts {
         val aside = root.listFiles { f -> f.name.startsWith("draft-") }.orEmpty().sortedBy { it.lastModified() }
-        val texts = ArrayList<String>()
+        val scans = ArrayList<Stored>()
         val old = ArrayList<File>()
         val damaged = ArrayList<File>()
         var putAside = false
@@ -145,9 +151,9 @@ class Storage(context: Context) {
         for (f in aside + draft) {
             if (!f.isFile) continue
             try {
-                val text = vault.input(f).use { it.readBytes().toString(Charsets.UTF_8) }
+                val text = readText(f)
                 if (!Draft.isDraft(text)) throw DamagedFileException()
-                texts += text
+                scans += Stored(text, runCatching { readText(openTextOf(f)) }.getOrNull())
                 if (f != draft) old += f
             } catch (_: DamagedFileException) {
                 damaged += if (f == draft) setAside(f) else f
@@ -157,22 +163,32 @@ class Storage(context: Context) {
                         putAside = setAside(f) != f
                         waiting = true
                     }
-                    System.currentTimeMillis() - f.lastModified() > MAX_WAIT_MS -> f.delete()
+                    System.currentTimeMillis() - f.lastModified() > MAX_WAIT_MS -> {
+                        f.delete()
+                        openTextOf(f).delete()
+                    }
                     else -> waiting = true
                 }
             }
         }
         if (!waiting) old += damaged - draft
-        return Drafts(texts, putAside, waiting, damaged.isNotEmpty() && !waiting, old)
+        old += old.map { openTextOf(it) }
+        if (!draft.exists()) openText.delete()  // of no scan
+        return Drafts(scans, putAside, waiting, damaged.isNotEmpty() && !waiting, old)
     }
 
-    /** Gives the draft another name, so that the next scan does not replace it. Its new place, or the old one if that failed. */
+    /** Gives the draft and its text other names, so that the next scan does not replace them. The draft's new place, or the old one if that failed. */
     private fun setAside(f: File): File {
         val aside = File(root, "draft-${UUID.randomUUID()}")
         if (!f.renameTo(aside)) return f
         aside.setLastModified(System.currentTimeMillis())  // the wait starts now, not at the last edit
+        openText.renameTo(openTextOf(aside))
         return aside
     }
+
+    private fun openTextOf(draft: File) = File(root, draft.name.replaceFirst("draft", "text"))
+
+    private fun readText(f: File) = vault.input(f).use { it.readBytes().toString(Charsets.UTF_8) }
 
     /** Replaces the saved draft in one step; null deletes it. False when that failed, which keeps the previous one. */
     fun writeDraft(text: String?): Boolean = replace(draft, text)
@@ -180,11 +196,7 @@ class Storage(context: Context) {
     /** Text read from the scan and open for editing, kept while the app is in the background. */
     private val openText = File(root, "text")
 
-    fun readOpenText(): String? = runCatching {
-        if (openText.isFile) vault.input(openText).use { it.readBytes().toString(Charsets.UTF_8) } else null
-    }.getOrNull()
-
-    fun writeOpenText(text: String?) = replace(openText, text)
+    fun writeOpenText(text: String?): Boolean = replace(openText, text)
 
     private fun replace(file: File, text: String?): Boolean {
         if (text == null) return file.delete() || !file.exists()

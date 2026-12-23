@@ -104,20 +104,28 @@ data class Doc(val file: File, val modified: Long, val size: Long) {
     val key: String = "${file.path}:$modified:$size"
 }
 
-/** Text read from [pages], as kept on disk while the scan is not saved. */
-private class OpenText(val texts: List<String>, val pages: List<Page>, val lang: OcrLanguage, val edited: Boolean) {
+/** Text read from [pages], as kept on disk while the scan is not saved. The user changed that of the [corrected] ones. */
+private class OpenText(val texts: List<String>, val pages: List<Page>, val lang: OcrLanguage, val corrected: Set<Page>) {
     fun encode(): String = JSONObject()
-        .put("text", JSONArray(texts)).put("pages", Draft.encode(ScanDocument("", pages))).put("language", lang.code).put("edited", edited)
-        .toString()
+        .put("text", JSONArray(texts)).put("pages", Draft.encode(ScanDocument("", pages))).put("language", lang.code)
+        .put("corrected", JSONArray(pages.indices.filter { pages[it] in corrected })).toString()
 
     companion object {
-        fun decode(text: String?): OpenText? = runCatching {
-            val o = JSONObject(text ?: return null)
+        fun decode(text: String): OpenText? = runCatching {
+            val o = JSONObject(text)
             val texts = o.getJSONArray("text").let { a -> List(a.length()) { a.getString(it) } }
             val pages = Draft.decode(o.getString("pages"))?.pages.orEmpty()
             val lang = OcrLanguage.entries.first { it.code == o.getString("language") }
-            OpenText(texts, pages, lang, o.getBoolean("edited")).takeIf { texts.size == pages.size }
+            val corrected = o.getJSONArray("corrected").let { a -> List(a.length()) { pages[a.getInt(it)] } }.toSet()
+            OpenText(texts, pages, lang, corrected).takeIf { texts.size == pages.size }
         }.getOrNull()
+
+        /** The text of scans that were joined, oldest first. */
+        fun join(all: List<OpenText>): OpenText? = if (all.size < 2) all.firstOrNull() else {
+            val text = LinkedHashMap<Page, String>()
+            for (t in all) t.pages.zip(t.texts).forEach { (page, words) -> text[page] = words }
+            OpenText(text.values.toList(), text.keys.toList(), all.last().lang, all.flatMap { it.corrected }.toSet())
+        }
     }
 }
 
@@ -266,16 +274,16 @@ class ScanViewModel(app: Application, private val saved: SavedStateHandle) : And
     val recognizedPages = mutableStateListOf<String>()
     /** The pages and language [recognizedPages] was read from: opening it again needs no second reading. */
     private var readFrom: Pair<List<Page>, OcrLanguage>? = null
-    /** True once the user changed the recognised text, which reading again would replace. */
-    var textEdited by mutableStateOf(false)
-        private set
+    /** Pages of [readFrom] whose text the user changed, which reading them again would replace. */
+    private var corrected by mutableStateOf<Set<Page>>(emptySet())
+    val textEdited: Boolean get() = corrected.isNotEmpty()
     /** A reading that would replace the user's changes, until they agree to it. */
     var rereading by mutableStateOf<Reading?>(null)
         private set
 
     fun editText(index: Int, text: String) {
         recognizedPages[index] = text
-        textEdited = true
+        readFrom?.first?.getOrNull(index)?.let { corrected += it }
     }
 
     /** The user's answer when they were asked about [rereading]. */
@@ -285,13 +293,19 @@ class ScanViewModel(app: Application, private val saved: SavedStateHandle) : And
         if (yes) readText(r.lang, r.pages, replaceChanges = true)
     }
 
+    /** Another answer: shows the text as the user left it, though pages have changed since. */
+    fun openTextAsItIs() {
+        rereading = null
+        if (recognizedPages.isNotEmpty()) go(Screen.Text)
+    }
+
     /** Reads the pages whose text is open once more, in another language. */
     fun readAgain(lang: OcrLanguage) = readText(lang, readFrom?.first?.map { it.id }?.toSet() ?: targets())
 
     /** The text is open on screen: keeps it, with the user's changes, in case the system closes the app meanwhile. */
     fun keepText() {
         val (pages, lang) = readFrom ?: return
-        val text = OpenText(recognizedPages.toList(), pages, lang, textEdited).encode()
+        val text = OpenText(recognizedPages.toList(), pages, lang, corrected).encode()
         disk.launch { storage.writeOpenText(text) }
     }
 
@@ -368,16 +382,17 @@ class ScanViewModel(app: Application, private val saved: SavedStateHandle) : And
             found.text?.let { open ->
                 recognizedPages.addAll(open.texts)
                 readFrom = open.pages to open.lang
-                textEdited = open.edited
+                corrected = open.corrected
             }
             restoreScreens()
             ready = true
             loaded.complete(Unit)
             found.arriving.forEach { addOriginal(storage.original(it)) }
             if (found.old.isNotEmpty()) {
-                val text = draftText()
-                // Only once their pages are safe in the current draft.
-                disk.launch { if (storage.writeDraft(text)) found.old.forEach { it.delete() } }
+                val draft = draftText()
+                val text = found.text?.encode()
+                // Only once their pages and text are safe in the current files.
+                disk.launch { if (storage.writeDraft(draft) && (text == null || storage.writeOpenText(text))) found.old.forEach { it.delete() } }
             }
             when {
                 found.damaged && found.arriving.isNotEmpty() -> say(R.string.draft_damaged)
@@ -407,20 +422,18 @@ class ScanViewModel(app: Application, private val saved: SavedStateHandle) : And
     private fun loadDrafts(): Found {
         val drafts = storage.readDrafts()
         val exists = { key: String -> storage.original(key).isFile }
-        val scans = drafts.texts.mapNotNull { Draft.decode(it, exists) }
+        val scans = drafts.scans.mapNotNull { Draft.decode(it.draft, exists) }
         val scan = scans.lastOrNull()?.let { newest ->
             ScanDocument(newest.title, scans.flatMap { it.pages }.distinctBy { it.id })
         }
         val known = scan?.pages.orEmpty().map { it.sourceKey }.toSet()
-        var arriving = drafts.texts.flatMap { Draft.arriving(it) }.distinct().filter { it !in known && exists(it) }
+        var arriving = drafts.scans.flatMap { Draft.arriving(it.draft) }.distinct().filter { it !in known && exists(it) }
         if (!drafts.waiting) {
             val left = storage.leftovers(known + arriving)
             // Without its draft nobody can tell a page from a removed one, so all photos come back.
             if (drafts.damaged) arriving += left.map { it.name } else left.forEach { it.delete() }
         }
-        val text = if (scan == null) null else OpenText.decode(storage.readOpenText())
-        // It may belong to the scan that waits.
-        if (scan == null && !drafts.waiting) storage.writeOpenText(null)
+        val text = if (scan == null) null else OpenText.join(drafts.scans.mapNotNull { s -> s.text?.let { OpenText.decode(it) } })
         return Found(scan, arriving, text, drafts.old, drafts.putAside, drafts.damaged, scans.size > 1)
     }
 
@@ -931,7 +944,7 @@ class ScanViewModel(app: Application, private val saved: SavedStateHandle) : And
         unreadable.clear()
         recognizedPages.clear()
         readFrom = null
-        textEdited = false
+        corrected = emptySet()
         rereading = null
         disk.launch { storage.writeOpenText(null) }
         clearCaches()
@@ -1091,7 +1104,8 @@ class ScanViewModel(app: Application, private val saved: SavedStateHandle) : And
         }
         // Pages that are as they were keep their text, with the user's changes to it.
         val known = if (oldLang == lang) oldPages.zip(recognizedPages).toMap() else emptyMap()
-        if (textEdited && !replaceChanges && (oldLang != lang || !pages.containsAll(oldPages))) {
+        val kept = corrected.filter { it in known && it in pages }.toSet()
+        if (kept.size < corrected.size && !replaceChanges) {
             rereading = Reading(lang, ids)
             return
         }
@@ -1115,7 +1129,7 @@ class ScanViewModel(app: Application, private val saved: SavedStateHandle) : And
             recognizedPages.clear()
             recognizedPages.addAll(texts)
             readFrom = pages to lang
-            textEdited = textEdited && pages.any { it in known }
+            corrected = kept
             // Only now: after a cancel the choice still matches the text on screen.
             if (lang != ocrLanguage) chooseOcrLanguage(lang)
             if (screen != Screen.Text) go(Screen.Text)

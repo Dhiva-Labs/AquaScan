@@ -673,6 +673,7 @@ private fun ExportSheet(
         containerColor = MaterialTheme.colorScheme.surfaceContainer,
         sheetMaxWidth = 560.dp,
     ) {
+        NoAutofill()
         // The options scroll; Save stays in reach below them.
         Column(
             // On small screens and with large text the options scroll; the button below always shows.

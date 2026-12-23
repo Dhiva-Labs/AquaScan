@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package com.dhivalabs.aquascan.ui
 
+import android.annotation.SuppressLint
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
@@ -42,10 +43,12 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.AndroidClipboard
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.Clipboard
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.nativeClipboardManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleStartEffect
@@ -158,15 +161,18 @@ fun LanguageChips(vm: ScanViewModel, reread: Boolean = false) {
     }
 }
 
-/** Asks before a new reading replaces what the user wrote. */
+/** Asks before a new reading replaces what the user wrote. [onOpen] shows that text instead; null when it is on screen already. */
 @Composable
-fun RereadDialog(onAnswer: (Boolean) -> Unit) {
+fun RereadDialog(onAnswer: (Boolean) -> Unit, onOpen: (() -> Unit)?) {
     AlertDialog(
         onDismissRequest = { onAnswer(false) },
         title = { Text(stringResource(R.string.reread_title)) },
         text = { DialogText(stringResource(R.string.reread_text)) },
         confirmButton = { TextButton(onClick = { onAnswer(true) }) { Text(stringResource(R.string.reread_confirm)) } },
-        dismissButton = { TextButton(onClick = { onAnswer(false) }) { Text(stringResource(R.string.cancel)) } },
+        dismissButton = {
+            if (onOpen != null) TextButton(onClick = onOpen) { Text(stringResource(R.string.reread_open)) }
+            TextButton(onClick = { onAnswer(false) }) { Text(stringResource(R.string.cancel)) }
+        },
     )
 }
 
@@ -174,7 +180,10 @@ fun RereadDialog(onAnswer: (Boolean) -> Unit) {
  * A clipboard that keeps what is copied out of the preview Android shows on
  * top of the app, and out of keyboards that remember what they see there.
  */
-private class PrivateClipboard(private val inner: Clipboard) : Clipboard by inner {
+@SuppressLint("VisibleForTests") // text fields accept no other kind of clipboard
+private class PrivateClipboard(private val inner: Clipboard) : AndroidClipboard {
+    override val clipboardManager: ClipboardManager get() = inner.nativeClipboardManager
+    override suspend fun getClipEntry(): ClipEntry? = inner.getClipEntry()
     override suspend fun setClipEntry(clipEntry: ClipEntry?) = inner.setClipEntry(clipEntry?.apply { clipData.markPrivate() })
 }
 

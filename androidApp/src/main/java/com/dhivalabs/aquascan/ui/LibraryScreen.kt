@@ -430,6 +430,7 @@ fun NameDialog(current: String, onDismiss: () -> Unit, onDone: (String) -> Unit)
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.rename_title)) },
         text = {
+            NoAutofill()
             OutlinedTextField(
                 value = name,
                 onValueChange = { name = it },
