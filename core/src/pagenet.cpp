@@ -1033,7 +1033,7 @@ Shift snap_side(const Sampler& photo, const float* hand, const std::vector<V>& l
         o += back[static_cast<size_t>(i) * K + o];
     }
     s.strength = strong / used;
-    const auto t_of = [](int i) { return 0.02 + 0.96 * i / (M - 1); };
+    const auto t_of = [&](int i) { return 0.02 + 0.96 * i / (M - 1); };
     std::vector<V> seen;
     std::vector<double> weight;
     for (int i = 0; i < M; ++i)
