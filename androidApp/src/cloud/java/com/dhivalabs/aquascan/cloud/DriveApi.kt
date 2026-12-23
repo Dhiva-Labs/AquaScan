@@ -35,15 +35,17 @@ internal class DriveApi(private val auth: DriveAuth, private val google: Google 
      * Calls Drive with a fresh token; refreshes once on 401 and maps errors.
      * An upload that was stopped sends nothing more, not even with the token
      * of the next sign-in: [Http.request] looks at its job after the token is there.
+     * [atSession]: a session address can also refuse a good sign-in, when it was
+     * opened with one that has ended. That says nothing about the sign-in.
      */
-    private suspend fun call(block: suspend (token: String) -> HttpResult): HttpResult {
+    private suspend fun call(atSession: Boolean = false, block: suspend (token: String) -> HttpResult): HttpResult {
         var token = auth.token()
         var r = block(token)
         if (r.code == 401) {
             token = auth.token(rejected = token)
             r = block(token)
         }
-        if (r.code == 401) {
+        if (r.code == 401 && !atSession) {
             auth.refused(token)
             throw SignInNeededException("Google Drive refused the sign-in. Connect again.")
         }
@@ -120,13 +122,13 @@ internal class DriveApi(private val auth: DriveAuth, private val google: Google 
 
     /** Asks a session how much it already has. */
     suspend fun query(session: String, total: Long): Progress =
-        progress(call { Http.request("PUT", session, bearer(it) + ("Content-Range" to "bytes */$total")) })
+        progress(call(atSession = true) { Http.request("PUT", session, bearer(it) + ("Content-Range" to "bytes */$total")) })
 
     /** Sends one chunk starting at [from]. */
     suspend fun sendChunk(session: String, doc: DocumentSource, from: Long): Progress {
         val len = minOf(CHUNK, doc.size - from)
         return progress(
-            call { token ->
+            call(atSession = true) { token ->
                 Http.request(
                     "PUT", session,
                     bearer(token) + ("Content-Range" to "bytes $from-${from + len - 1}/${doc.size}"),

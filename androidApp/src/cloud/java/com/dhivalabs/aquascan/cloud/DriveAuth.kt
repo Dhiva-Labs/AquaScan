@@ -81,14 +81,19 @@ internal class DriveAuth(
     val hasBuiltInClient: Boolean get() = builtIn.id.isNotBlank()
     val usesOwnClient: Boolean get() = !prefs.getString("client_id", null).isNullOrBlank()
 
-    /** An empty [secret] keeps the one stored for the same [id]. */
-    fun setOwnClient(id: String, secret: String) {
-        val same = id.trim() == prefs.getString("client_id", null)
+    /**
+     * Encrypts the user's own client, which can take a moment; the result stores it.
+     * An empty [secret] keeps the one stored for the same [id].
+     */
+    fun ownClient(id: String, secret: String): () -> Unit {
         val sealed = if (secret.isNotBlank()) sealer.seal(CLIENT_KEY, secret.trim()) else null
-        prefs.edit().apply {
-            putString("client_id", id.trim())
-            if (sealed != null || !same) putString("own_secret", sealed).remove("client_secret_sealed")
-        }.apply()
+        return {
+            val same = id.trim() == prefs.getString("client_id", null)
+            prefs.edit().apply {
+                putString("client_id", id.trim())
+                if (sealed != null || !same) putString("own_secret", sealed).remove("client_secret_sealed")
+            }.apply()
+        }
     }
 
     fun useBuiltInClient() {
