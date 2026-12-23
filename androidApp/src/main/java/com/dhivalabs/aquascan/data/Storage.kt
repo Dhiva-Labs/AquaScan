@@ -5,11 +5,13 @@ import android.content.Context
 import android.os.ParcelFileDescriptor
 import android.system.Os
 import android.system.OsConstants
+import com.dhivalabs.aquascan.core.vault.DamagedFileException
 import com.dhivalabs.aquascan.core.vault.DocumentSource
 import com.dhivalabs.aquascan.core.vault.KeyRing
 import com.dhivalabs.aquascan.core.vault.Vault
 import com.dhivalabs.aquascan.core.vault.moveSafely
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -94,6 +96,84 @@ class Storage(context: Context) {
     /** Deletes the photos of a scan that was saved or discarded. */
     fun dropOriginals(names: Collection<String>) = names.forEach { File(originals, it).delete() }
 
+    // The unfinished scan ---------------------------------------------------------
+
+    private val draft = File(root, "draft")
+
+    /** What was found of unfinished scans, oldest first (see Draft). */
+    class Drafts(
+        val texts: List<String>,
+        /** One has just been put aside because it could not be opened. */
+        val putAside: Boolean,
+        /** One is still waiting for its key: its photos are unknown, so none may be cleaned up. */
+        val waiting: Boolean,
+        /** Files that [texts] came from besides the current draft; delete them once their pages are stored elsewhere. */
+        val old: List<File>,
+    )
+
+    /**
+     * Reads the unfinished scan, and any from earlier that could not be opened
+     * at the time. The phone's secure storage can be out of reach for a while;
+     * such a draft is put aside, so that a new scan does not replace it, and
+     * tried again at every start for a month.
+     */
+    fun readDrafts(): Drafts {
+        val aside = root.listFiles { f -> f.name.startsWith("draft-") }.orEmpty().sortedBy { it.lastModified() }
+        val texts = ArrayList<String>()
+        val old = ArrayList<File>()
+        var putAside = false
+        var waiting = false
+        for (f in aside + draft) {
+            if (!f.isFile) continue
+            try {
+                texts += vault.input(f).use { it.readBytes().toString(Charsets.UTF_8) }
+                if (f != draft) old += f
+            } catch (_: DamagedFileException) {
+                f.delete()  // no later try would open it
+            } catch (_: IOException) {
+                when {
+                    f == draft -> {
+                        val aside = File(root, "draft-${UUID.randomUUID()}")
+                        putAside = f.renameTo(aside)
+                        aside.setLastModified(System.currentTimeMillis())  // the wait starts now, not at the last edit
+                    }
+                    System.currentTimeMillis() - f.lastModified() > MAX_WAIT_MS -> f.delete()
+                    else -> waiting = true
+                }
+            }
+        }
+        return Drafts(texts, putAside, waiting || putAside, old)
+    }
+
+    /** Replaces the saved draft in one step; null deletes it. False when that failed, which keeps the previous one. */
+    fun writeDraft(text: String?): Boolean = replace(draft, text)
+
+    /** Text read from the scan and open for editing, kept while the app is in the background. */
+    private val openText = File(root, "text")
+
+    fun readOpenText(): String? = runCatching {
+        if (openText.isFile) vault.input(openText).use { it.readBytes().toString(Charsets.UTF_8) } else null
+    }.getOrNull()
+
+    fun writeOpenText(text: String?) = replace(openText, text)
+
+    private fun replace(file: File, text: String?): Boolean {
+        if (text == null) return file.delete()
+        val next = vault.scratchFile()
+        try {
+            vault.output(next).use { it.write(text.toByteArray(Charsets.UTF_8)) }
+            FileOutputStream(next, true).use { it.fd.sync() }
+            return next.renameTo(file)
+        } catch (_: IOException) {
+            return false  // the phone is full
+        } finally {
+            next.delete()  // gone already when it was moved
+        }
+    }
+
+    /** Too little room left for even a short PDF: the likely reason when a write just failed. */
+    fun isAlmostFull(): Boolean = documents.usableSpace < 20L * 1024 * 1024
+
     // Documents -------------------------------------------------------------------
 
     fun listDocuments(): List<File> =
@@ -125,6 +205,9 @@ class Storage(context: Context) {
             sealed.delete()  // gone already when it was moved
         }
     }
+
+    /** False when the document is damaged at its start or its key is out of reach. Slow. */
+    fun canOpen(f: File): Boolean = runCatching { vault.input(f).use { it.read() } >= 0 }.getOrDefault(false)
 
     /** Renames a document (a taken name gets a number added); null when that failed. */
     fun renameDocument(f: File, title: String): File? = synchronized(names) {
@@ -192,6 +275,9 @@ class Storage(context: Context) {
     }
 
     companion object {
+        /** How long a draft that cannot be opened is kept: 30 days. */
+        private const val MAX_WAIT_MS = 30L * 24 * 3600 * 1000
+
         /** The file name (without .pdf) a title becomes. */
         fun safeName(title: String): String {
             val s = title.trim().replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_").ifBlank { "Scan" }.take(80)

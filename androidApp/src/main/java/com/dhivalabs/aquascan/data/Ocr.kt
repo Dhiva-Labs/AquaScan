@@ -44,12 +44,17 @@ class Ocr(private val context: Context, private val engine: ScanEngine) {
     private var orientModel: OnnxOcrModel? = null
     private var orientation: PageOrientation? = null
 
+    private var released = false
+
     /**
-     * Page orientation classifier, loaded on first use and kept (it is small)
-     * while scanning; null when this build has no model.
+     * The clockwise quarter turns that make [page] upright; 0 when this build
+     * has no model for it. The model is loaded on first use and kept (it is
+     * small) while scanning.
      */
     @Synchronized
-    fun orientation(): PageOrientation? {
+    fun turnsToUpright(page: ScanImage): Int = if (released) 0 else orientation()?.correction(page) ?: 0
+
+    private fun orientation(): PageOrientation? {
         orientation?.let { return it }
         if (assets.list(DIR)?.contains("orient.onnx") != true) return null
         val m = OnnxOcrModel.load(read("orient.onnx"), threads = 2)
@@ -57,8 +62,10 @@ class Ocr(private val context: Context, private val engine: ScanEngine) {
         return PageOrientation(m).also { orientation = it }
     }
 
+    /** Frees the model for good. Waits for a page that is being looked at, so not for the main thread. */
     @Synchronized
     fun releaseOrientation() {
+        released = true
         orientModel?.close()
         orientModel = null
         orientation = null

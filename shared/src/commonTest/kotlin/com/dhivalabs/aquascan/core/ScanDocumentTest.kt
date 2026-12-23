@@ -113,6 +113,36 @@ class ScanDocumentTest {
     }
 
     @Test
+    fun arrivingPagesAreNoUndoStep() {
+        val d = doc(2)
+        d.setFilter(setOf("p1", "p2"), ScanFilter.GRAYSCALE)
+        d.remove(setOf("p1"))
+        d.undo()
+        d.append(Page("new", "photo"))
+        assertEquals("p1,p2,new", d.ids())
+        assertTrue(d.canRedo)
+        d.redo()
+        assertEquals("p2,new", d.ids())
+        d.undo()
+        d.undo()
+        assertEquals("p1,p2,new", d.ids())
+        assertEquals(ScanFilter.ENHANCE, d.page("p1").edit.filter)
+        assertFalse(d.canUndo)
+        assertFailsWith<IllegalArgumentException> { d.append(Page("new", "photo")) }
+    }
+
+    @Test
+    fun duplicatingSeveralPagesIsOneStep() {
+        val d = doc(3)
+        var n = 0
+        d.duplicateAll(setOf("p1", "p3")) { "c${++n}" }
+        assertEquals("p1,c1,p2,p3,c2", d.ids())
+        d.undo()
+        assertEquals("p1,p2,p3", d.ids())
+        assertFalse(d.canUndo)
+    }
+
+    @Test
     fun newChangeClearsRedo() {
         val d = doc(2)
         d.reverse()
@@ -150,6 +180,8 @@ class ScanDocumentTest {
 
     @Test
     fun quadHelpers() {
+        assertEquals(12f, Quad.fullFrame(4, 3).area())
+        assertEquals(0.5f, Quad(Point(0.5f, 0f), Point(1f, 0.5f), Point(0.5f, 1f), Point(0f, 0.5f)).area())
         val q = Quad.fullFrame(100, 50).scaled(2f)
         assertEquals(Point(200f, 100f), q.bottomRight)
         assertEquals(Point(5f, 5f), q.withCorner(0, Point(5f, 5f)).topLeft)

@@ -22,8 +22,10 @@
         android:theme="@style/Theme.AquaScan"
         tools:targetApi="36">
 
+        <!-- Turning or resizing the window does not restart the screen: a photo being taken would be lost. -->
         <activity
             android:name=".MainActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation"
             android:exported="true"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
