@@ -92,21 +92,25 @@ class Walk:
     def import_picture(self, button: str, pages: str) -> None:
         self.tap(button)
         end = time.time() + 60
-        while not (place := tile(xml := self.screen())):
+        while not tile(xml := self.screen()):
             if time.time() > end:
                 raise Failed(f"the picture is not offered. There is:\n{places(xml)}")
             time.sleep(1)
         # A tap while the list is still being filled does nothing.
         confirm = r"Add \(1\)|Add|Done|Open|OPEN|Select|SELECT"
-        while place := tile(xml):
-            if time.time() > end + 30:
-                raise Failed(f"the picture cannot be chosen. There is:\n{places(xml)}")
+        attempt, seen = 0, [places(xml)]
+        while place := tile(xml, attempt):
+            if time.time() > end + 60:
+                raise Failed("the picture cannot be chosen. After each tap there was:\n" + "\n--\n".join(seen))
             if re.search(pattern(confirm), xml):
                 self.tap(confirm)
             else:
                 adb("shell", "input tap {} {}".format(*place))
+                attempt += 1
             time.sleep(2)
             xml = self.screen() or xml
+            if places(xml) not in seen:
+                seen.append(places(xml))
         self.see(pages, 60)
 
     def copy_a_word(self) -> None:
@@ -178,7 +182,8 @@ class Walk:
             # The link at the end of the sign-in page comes back to this very dialog.
             adb("shell", "input keyevent KEYCODE_HOME")
             time.sleep(2)
-            adb("shell", "am start -W -a android.intent.action.VIEW -c android.intent.category.BROWSABLE "
+            # Without -W, which on Android 8 waits forever for an app that is open already.
+            adb("shell", "am start -a android.intent.action.VIEW -c android.intent.category.BROWSABLE "
                 f"-d {self.package}://drive-connected {self.package}")
             self.see("Google Drive")
             self.not_recordable()

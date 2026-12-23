@@ -108,12 +108,17 @@ def camera_is_open(package: str) -> bool:
     return package in clients.partition("Allowed user IDs")[0]
 
 
-def tile(xml: str) -> tuple[int, int] | None:
-    """Where to tap for the picture, in the system's photo picker or the list of files on versions without one."""
+def tile(xml: str, attempt: int = 0) -> tuple[int, int] | None:
+    """
+    Where to tap for the picture, in the system's photo picker or the list of
+    files on versions without one. Which part of a tile takes the picture
+    differs between versions, so each attempt goes for another one.
+    """
     names = rf'(?:text|content-desc)="(?:Photo taken on |{re.escape(PICTURE)})'
     nodes = [n for n in re.findall(r"<node [^>]*>", xml) if re.search(names, n)]
     if not nodes:
         return None
     x0, y0, x1, y1 = map(int, re.search(r'bounds="\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]"', nodes[-1]).groups())
-    # Not in the middle: the list of files has a button for a preview in the upper right part.
-    return x0 + (x1 - x0) // 4, y0 + (y1 - y0) * 3 // 4
+    # Never the upper right part: the list of files has a button for a preview there.
+    across, down = ((0.25, 0.75), (0.25, 0.25), (0.75, 0.85))[attempt % 3]
+    return int(x0 + (x1 - x0) * across), int(y0 + (y1 - y0) * down)
