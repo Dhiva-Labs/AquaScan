@@ -32,6 +32,12 @@ def adb(*args: str, ok: bool = True) -> str:
     return text
 
 
+def places(xml: str) -> str:
+    """What the screen shows, and where."""
+    nodes = re.findall(r'<node [^>]*?text="([^"]*)"[^>]*?content-desc="([^"]*)"[^>]*?bounds="([^"]*)"', xml)
+    return "\n".join(f"  {where} {text or desc}" for text, desc, where in nodes if text or desc)
+
+
 def pattern(label: str) -> str:
     return rf'(?:text|content-desc)="(?:{label})"'
 
@@ -63,8 +69,7 @@ class Walk:
                 return xml
             if time.time() > end:
                 (OUT / f"{self.name}-failed.xml").write_text(xml)
-                there = sorted(set(re.findall(r'(?:text|content-desc)="([^"]+)"', xml)))
-                raise Failed(f'"{label}" is not on the screen. There is: {there}')
+                raise Failed(f'"{label}" is not on the screen. There is:\n{places(xml)}')
             time.sleep(1)
 
     def middle(self, label: str, wait: float = 30) -> tuple[int, int]:
@@ -78,11 +83,13 @@ class Walk:
 
     def scroll_to(self, label: str, neighbour: str) -> None:
         """Moves the row that [neighbour] is in to the left until [label] shows."""
-        x, y = self.middle(neighbour)
-        for _ in range(5):
-            if re.search(pattern(label), self.screen()):
+        for ms in (400, 1500, 400, 1500, 3000):
+            xml = self.see(f"{neighbour}|{label}")
+            if re.search(pattern(label), xml):
                 return
-            adb("shell", f"input swipe {x} {y} 20 {y} 400")
+            x, y = self.middle(neighbour)
+            print(f"{self.name}: swipe from {x},{y} in {ms} ms\n{places(xml)}", flush=True)
+            adb("shell", f"input swipe {x} {y} 10 {y} {ms}")
             time.sleep(1)
 
     def back(self) -> None:
