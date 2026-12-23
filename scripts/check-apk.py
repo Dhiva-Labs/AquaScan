@@ -8,13 +8,18 @@
 - No component is present, or reachable from other apps, that we did not choose,
   and nothing else starts together with the app. This catches libraries that
   add their own, such as ONNX Runtime's telemetry.
-- Backups and unencrypted traffic are off; release builds are not debuggable.
+- Backups, transfers to a new phone and unencrypted traffic are off; release
+  builds cannot be debugged or profiled.
 - The native libraries are the expected ones, for every kind of phone. They are
   hardened and load on phones with 16 KB memory pages.
+- Java and Kotlin code comes only from the libraries we know.
+- Nothing else is packed: no photo, no key, no file nobody expects. The text
+  recognition models are there.
 
 Needs readelf (binutils).
 """
 import re
+import struct
 import subprocess
 import sys
 import tempfile
@@ -55,6 +60,35 @@ LIBRARIES = {
     # Compose: draws paths.
     "libandroidx.graphics.path.so",
 }
+# Every class is in one of these packages; names are kept in all builds. A new
+# library shows up here first: find out what it does before adding it.
+PACKAGES = (
+    "com/dhivalabs/aquascan/",
+    "ai/onnxruntime/",
+    "androidx/",
+    "kotlin/",
+    "kotlinx/coroutines/",
+    "_COROUTINE/",
+    # Annotations and the interface behind AndroidX futures: no code that does anything.
+    "com/google/common/util/concurrent/ListenableFuture",
+    "org/intellij/lang/annotations/",
+    "org/jetbrains/annotations/",
+    "org/jspecify/annotations/",
+    # Parts of newer Java and Android versions for older phones, added by the build tools.
+    "j$/",
+    "android/support/v4/",
+)
+MODELS = {f"assets/ocr/{n}" for n in ("det.onnx", "orient.onnx", "en.onnx", "en.txt", "hi.onnx", "hi.txt", "ta.onnx", "ta.txt", "MODELS.txt")}
+FILES = re.compile("|".join((
+    r"AndroidManifest\.xml|resources\.arsc|classes\d*\.dex",
+    r"res/.+\.(xml|png|webp|ttf)",  # pictures: small ones only, see below
+    r"assets/dexopt/baseline\.profm?",
+    r"assets/models/[a-z0-9_-]+\.onnx",
+    r"META-INF/.+\.(version|kotlin_module|properties|MF|SF|RSA)|META-INF/services/[\w.$]+|META-INF/.*LICENSE.*",
+    r"kotlin/.+\.kotlin_builtins|DebugProbesKt\.bin|kotlin-tooling-metadata\.json",
+    r"lib/[^/]+/[^/]+\.so",
+)))
+BIGGEST_PICTURE = 30_000
 CLOUD_COMPONENTS = {f"{APP}.cloud.DriveReturnActivity": True}
 
 errors = []
@@ -74,12 +108,16 @@ def check_manifest(path, flavor, release):
     expect(used == PERMISSIONS[flavor], f"permissions are {sorted(used)}, expected {sorted(PERMISSIONS[flavor])}")
 
     app = root.find("application")
+    expect(app.get(A + "name") == f"{APP}.AquaScanApp", f"the application class is {app.get(A + 'name')}")
     expect(app.get(A + "allowBackup") == "false", "allowBackup is not false")
+    # On some phones allowBackup does not stop a transfer to a new phone, but these rules do.
+    expect(app.get(A + "dataExtractionRules") == "@xml/data_extraction_rules", "dataExtractionRules is not set")
     expect(app.get(A + "usesCleartextTraffic") == "false", "usesCleartextTraffic is not false")
     # It would override usesCleartextTraffic.
     expect(app.get(A + "networkSecurityConfig") is None, "a network security config is set")
     if release:
         expect(app.get(A + "debuggable") in (None, "false"), "the release build is debuggable")
+        expect(app.find("profileable") is None, "the release build is profileable")
 
     allowed = dict(COMPONENTS, **(CLOUD_COMPONENTS if flavor == "cloud" else {}))
     for tag in ("activity", "activity-alias", "service", "receiver", "provider"):
@@ -97,6 +135,38 @@ def check_manifest(path, flavor, release):
             if name == "androidx.startup.InitializationProvider":
                 started = {m.get(A + "name") for m in e.findall("meta-data")}
                 expect(started <= INITIALIZERS, f"starts with the app: {sorted(started - INITIALIZERS)}")
+
+
+def classes(dex):
+    """The names of the classes a .dex file defines, such as kotlin/Unit."""
+    u32 = lambda at: struct.unpack_from("<I", dex, at)[0]
+    strings, types = u32(0x3C), u32(0x44)
+    count, defs = u32(0x60), u32(0x64)
+    for i in range(count):
+        at = u32(strings + 4 * u32(types + 4 * u32(defs + 32 * i)))
+        while dex[at] & 0x80:  # the length, a LEB128 number
+            at += 1
+        yield dex[at + 1 : dex.index(b"\0", at)].decode(errors="replace").removeprefix("L").removesuffix(";")
+
+
+def check_contents(path):
+    with zipfile.ZipFile(path) as apk:
+        names = set()
+        for e in apk.infolist():
+            if e.is_dir():
+                continue
+            names.add(e.filename)
+            known = e.filename in MODELS or FILES.fullmatch(e.filename)
+            expect(known, f"unexpected file {e.filename}")
+            if e.filename.endswith((".png", ".webp")):
+                expect(e.file_size <= BIGGEST_PICTURE, f"{e.filename} is a big picture ({e.file_size} bytes)")
+        expect(MODELS <= names, f"text recognition would not work, missing: {sorted(MODELS - names)}")
+        strange = {}
+        for name in sorted(n for n in names if re.fullmatch(r"classes\d*\.dex", n)):
+            for c in classes(apk.read(name)):
+                if not c.startswith(PACKAGES):
+                    strange.setdefault("/".join(c.split("/")[:3]), c)
+        expect(not strange, f"code from unknown libraries: {sorted(strange.values())[:40]}")
 
 
 def check_native(path):
@@ -119,6 +189,9 @@ def check_native(path):
             expect("GNU_RELRO" in out, f"{entry}: no RELRO")
             expect(re.search(r"BIND_NOW|FLAGS_1.*NOW", out), f"{entry}: lazy binding")
             expect("TEXTREL" not in out, f"{entry}: text relocations")
+            if lib == "libaquascan_jni.so":
+                symbols = subprocess.run(["readelf", "--dyn-syms", "-W", file], capture_output=True, text=True, check=True).stdout
+                expect("__stack_chk_fail" in symbols, f"{entry}: no stack protector")
             stack = re.search(r"GNU_STACK.*", out)
             expect(stack and "RWE" not in stack.group(), f"{entry}: executable stack")
             if abi in ("arm64-v8a", "x86_64"):
@@ -135,12 +208,13 @@ def main():
         sys.exit(__doc__)
     flavor, kind, manifest, apk = sys.argv[1:]
     check_manifest(manifest, flavor, kind == "release")
+    check_contents(apk)
     libs = check_native(apk)
     for e in errors:
         print(f"::error title=APK check ({flavor} {kind})::{e}")
     if errors:
         sys.exit(1)
-    print(f"{flavor} {kind}: permissions, components and {len(libs)} native libraries are as expected")
+    print(f"{flavor} {kind}: permissions, components, {len(libs)} native libraries and all files are as expected")
 
 
 if __name__ == "__main__":

@@ -22,9 +22,12 @@
         android:theme="@style/Theme.AquaScan"
         tools:targetApi="36">
 
+        <!-- The empty affinity keeps other apps from putting a screen of their own
+             into AquaScan's task, which Android 10 and older allow. -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:taskAffinity=""
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

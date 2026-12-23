@@ -26,8 +26,9 @@ AquaScan's private storage for a moment. It is deleted right away, or at the nex
 stops in between.
 
 Because the key stays on the phone, uninstalling AquaScan, clearing its data or resetting the
-phone deletes your documents for good, and AquaScan keeps itself out of phone backups. Save or
-share a copy of anything you want to keep.
+phone deletes your documents for good, and AquaScan keeps itself out of phone backups. In rare
+cases a phone loses the keys in its secure storage, for example after a failed system update; then
+nobody can open the documents either. Save or share a copy of anything you want to keep.
 
 When you save or discard a scan, its photos are deleted, including those of pages you removed.
 

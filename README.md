@@ -52,6 +52,26 @@ Kotlin module (builds the native core and runs the JVM tests against it):
 ./gradlew :shared:desktopTest
 ```
 
+Android app (needs the Android SDK). The text recognition models are not in the repository; fetch
+them once, or the app is built without text recognition and beta and release builds stop:
+
+```sh
+pip install --require-hashes --only-binary :all: -r scripts/ocr-requirements.txt   # Python 3.11
+python scripts/fetch-ocr-models.py
+./gradlew :androidApp:assembleOfflineBeta     # optimised, with test keys; assembleOfflineRelease for a store
+```
+
+Before you give an APK to anyone, let the script check that it holds only what it should, as CI does:
+
+```sh
+python3 scripts/check-apk.py offline release \
+  "$(find androidApp/build/intermediates -path '*/merged_manifest/offlineBeta/*' -name AndroidManifest.xml)" \
+  androidApp/build/outputs/apk/offline/beta/*.apk
+```
+
+Test photos hold personal data. `ln -s ../../scripts/check-secrets.sh .git/hooks/pre-commit` keeps
+photos, documents and keys out of your commits.
+
 Try it on your own photos (PPM or PGM for now; convert with any image tool):
 
 ```sh

@@ -90,6 +90,8 @@ a client (forks, source builds) ask the user for their own in the Drive dialog
 
 ## Build it
 
+First fetch the text recognition models, see the [README](../README.md#build-and-test).
+
 ```sh
 ./gradlew :androidApp:assembleCloudDebug     # with Drive upload
 ./gradlew :androidApp:assembleOfflineDebug   # no network at all

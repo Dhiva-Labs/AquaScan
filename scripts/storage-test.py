@@ -186,8 +186,8 @@ def main() -> None:
         check(f"{what} cannot be opened", content(path) == b"")
     check("no temporary file is left after sharing", not files("files/scratch"), files("files/scratch"))
 
-    log = adb("logcat", "-d").decode(errors="replace")
-    check("no crash", "FATAL EXCEPTION" not in log or PKG not in log.split("FATAL EXCEPTION", 1)[1][:400])
+    crashes = adb("logcat", "-b", "crash", "-d").decode(errors="replace")
+    check("no crash", PKG not in crashes, crashes[-3000:])
     if failures:
         sys.exit(f"{len(failures)} checks failed")
     print("Storage test passed")

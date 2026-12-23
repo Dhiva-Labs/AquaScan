@@ -58,9 +58,11 @@ if(ANDROID OR (UNIX AND NOT APPLE))
 endif()
 
 if(AQ_SANITIZE AND NOT MSVC)
-  add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
+  # Without the second option undefined behaviour is only printed, and the tests still pass.
+  set(AQ_SANITIZERS -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
+  add_compile_options(${AQ_SANITIZERS})
   add_link_options(-fsanitize=address,undefined)
-  target_compile_options(aquascan PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+  target_compile_options(aquascan PRIVATE ${AQ_SANITIZERS})
   target_link_options(aquascan PUBLIC -fsanitize=address,undefined)
 endif()
 

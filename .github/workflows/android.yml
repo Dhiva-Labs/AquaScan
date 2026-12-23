@@ -135,7 +135,7 @@ jobs:
           arch: x86_64
           target: google_apis
           disable-animations: true
-          script: python3 scripts/storage-test.py apk/*.apk && bash scripts/smoke-test.sh apk && bash scripts/smoke-test.sh apk-cloud && bash scripts/smoke-test.sh apk-beta com.dhivalabs.aquascan.beta && bash scripts/smoke-test.sh apk-cloud-beta com.dhivalabs.aquascan.beta
+          script: python3 scripts/storage-test.py apk/*.apk && python3 scripts/smoke-test.py apk*/*.apk
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:

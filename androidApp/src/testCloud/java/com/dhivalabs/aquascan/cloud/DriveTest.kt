@@ -52,8 +52,9 @@ class DriveTest {
         File(dir, "scratch"),
     )
     private val sealer = object : TextSealer {
-        override fun seal(plain: String) = if (!sealerSeals) throw TransientException("busy") else "sealed:" + plain.reversed()
-        override fun open(sealed: String) = if (!sealerWorks) throw TransientException("busy") else sealed.takeIf { it.startsWith("sealed:") }?.substring(7)?.reversed()
+        override fun seal(key: String, plain: String) = if (!sealerSeals) throw TransientException("busy") else "$key:" + plain.reversed()
+        override fun open(key: String, sealed: String) =
+            if (!sealerWorks) throw TransientException("busy") else sealed.takeIf { it.startsWith("$key:") }?.removePrefix("$key:")?.reversed()
     }
 
     @AfterTest
@@ -769,7 +770,7 @@ class DriveTest {
         assertEquals("the-code", exchange.form["code"])
         assertEquals("built-in", exchange.form["client_id"])
         assertTrue(exchange.form["code_verifier"]!!.length >= 43)
-        assertEquals("sealed:ecila-hserfer", prefs.getString("refresh_token", null))
+        assertEquals("token:ecila-hserfer", prefs.getString("refresh_token", null))
     }
 
     @Test
@@ -853,14 +854,29 @@ class DriveTest {
         val auth = start().auth
         assertFalse(prefs.contains("client_secret"))
         assertFalse(prefs.map.values.any { "from an old version" in it.toString() })
-        assertEquals("from an old version", sealer.open(prefs.getString("client_secret_sealed", null)!!))
+        assertEquals("from an old version", sealer.open("client", prefs.getString("own_secret", null)!!))
         auth.setOwnClient("mine", "")
-        assertTrue(prefs.contains("client_secret_sealed"), "an empty field keeps it")
+        assertTrue(prefs.contains("own_secret"), "an empty field keeps it")
         auth.setOwnClient("other", "")
-        assertFalse(prefs.contains("client_secret_sealed"), "but not for another client")
+        assertFalse(prefs.contains("own_secret"), "but not for another client")
         auth.setOwnClient("other", "new")
         auth.useBuiltInClient()
         assertEquals("built-in", auth.clientId)
         assertTrue(prefs.map.isEmpty())
+    }
+
+    @Test
+    fun aClientSecretSealedWithTheKeyOfTheSignInStillWorks() {
+        prefs.map["client_id"] = "mine"
+        prefs.map["client_secret_sealed"] = sealer.seal("token", "older")
+        val sync = start()
+        sync.signIn()
+        assertEquals("older", google.requests.first { it.path == "/token" }.form["client_secret"])
+        sync.auth.setOwnClient("mine", "newer")
+        assertFalse(prefs.contains("client_secret_sealed"))
+        sync.signOut()
+        google.requests.clear()
+        sync.signIn()
+        assertEquals("newer", google.requests.first { it.path == "/token" }.form["client_secret"])
     }
 }

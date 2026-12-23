@@ -23,8 +23,9 @@ Fixes go into the newest version only.
   Google, over HTTPS, and only after you connect. See [docs/GOOGLE_DRIVE.md](docs/GOOGLE_DRIVE.md).
 - **On the screen:** Android's app switcher, screenshots and screen recordings do not show documents.
 - **Between apps:** another app can read a document only when you share it or open it there.
-- **In the build:** `scripts/check-apk.py` refuses an APK with an unexpected permission, component
-  or library, and `scripts/check-secrets.sh` keeps keys and photos out of the repository. Text
+- **In the build:** `scripts/check-apk.py` refuses an APK with an unexpected permission, component,
+  file or library, and `scripts/check-secrets.sh` finds keys, photos and documents in the repository
+  and, as a pre-commit hook, before they get there. Text
   recognition models, Gradle, the CI actions and the Python tools are pinned by hash; Android and
   Kotlin libraries are pinned by version and come from Google's and Maven Central's servers.
 

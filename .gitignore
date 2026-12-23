@@ -1,5 +1,5 @@
 build*/
-*.pdf
+smoke/
 *.ppm
 *.pgm
 .idea/
@@ -9,22 +9,39 @@ local.properties
 .kotlin/
 .claude/
 
-# Photos: test scans can hold personal data, so none are committed by accident.
+# Photos and documents: test scans can hold personal data, so none are committed
+# by accident. Add a picture the app needs with "git add -f", and to the list in
+# scripts/check-secrets.sh.
 *.[jJ][pP][gG]
 *.[jJ][pP][eE][gG]
 *.[hH][eE][iI][cCfF]
-*.dng
+*.[aA][vV][iI][fF]
+*.[pP][nN][gG]
+*.[wW][eE][bB][pP]
+*.[tT][iI][fF]
+*.[tT][iI][fF][fF]
+*.[bB][mM][pP]
+*.[gG][iI][fF]
+*.[dD][nN][gG]
+*.[pP][dD][fF]
+*.docx
 
 # Secrets. scripts/check-secrets.sh fails the build if one gets in anyway.
 oauth-client.env
 client_secret*.json
+credentials*.json
 *.env
+.env.*
 *.jks
 *.keystore
 *.p12
 *.pfx
 *.pem
 *.key
+*.p8
+*.der
+*.bks
+*.kdbx
 keystore.properties
 signing.properties
 # The shared key for test builds is public on purpose.

@@ -1,3 +1,6 @@
+# The code is public, so hiding names gains nothing. With them a tester's crash
+# report can be read, and scripts/check-apk.py sees which libraries are inside.
+-dontobfuscate
 # JNI: native code calls these by name.
 -keep class com.dhivalabs.aquascan.core.NativeBridge { *; }
 -keep class com.dhivalabs.aquascan.core.NativeScan { *; }
