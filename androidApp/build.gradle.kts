@@ -158,4 +158,8 @@ dependencies {
     implementation("androidx.camera:camera-camera2:$camerax")
     implementation("androidx.camera:camera-lifecycle:$camerax")
     implementation("androidx.camera:camera-view:$camerax")
+
+    testImplementation("org.jetbrains.kotlin:kotlin-test-junit:2.5.0")
+    // Android's own org.json is only a stub outside a phone.
+    testImplementation("org.json:json:20250517")
 }

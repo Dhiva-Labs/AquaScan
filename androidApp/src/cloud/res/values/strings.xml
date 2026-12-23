@@ -1,16 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- This build can go online, so it must not repeat the offline build's claims. -->
+    <string name="privacy_badge">On-device scanning · No tracking</string>
+    <string name="settings_privacy">Scanning and text recognition run on this phone. No account, no ads, no trackers. Documents leave it only when you share them or connect your own Google Drive.</string>
+    <string name="camera_permission_needed">AquaScan needs the camera to scan pages. Photos of pages stay on your phone.</string>
+
     <!-- Google Drive upload (cloud build only) -->
     <string name="drive_action">Drive</string>
     <string name="drive_title">Google Drive</string>
-    <string name="drive_intro">Upload your PDFs to a folder named AquaScan in your own Google Drive. AquaScan can see only the files it uploads, and they go straight from this phone to Google. Nothing is ever deleted in your Drive.</string>
+    <string name="drive_intro">Upload your PDFs to a folder named AquaScan in your own Google Drive. AquaScan can see only the files it uploads, and they go straight from this phone to Google. Documents you already have are not uploaded unless you ask for it. Nothing is ever deleted in your Drive.</string>
     <string name="drive_waiting">Waiting for you to finish signing in to Google in the browser…</string>
     <string name="drive_connect">Connect</string>
     <string name="drive_disconnect">Disconnect</string>
     <string name="drive_close">Close</string>
     <string name="drive_auto_upload">Upload new PDFs automatically</string>
     <string name="drive_upload_all">Upload all documents now</string>
-    <string name="drive_counts">%1$d in Drive · %2$d waiting · %3$d failed</string>
+    <string name="drive_counts">%1$d uploaded · %2$d waiting · %3$d failed</string>
     <string name="drive_where">Files go to My Drive › AquaScan. Disconnecting keeps them there.</string>
     <string name="drive_no_browser">No browser found to sign in to Google.</string>
     <string name="drive_use_own_client">Use my own Google Cloud client</string>
@@ -18,9 +23,13 @@
     <string name="drive_own_client_hint">Optional: an OAuth client of type \"Desktop app\" from your own Google Cloud project.</string>
     <string name="drive_client_id">Client ID</string>
     <string name="drive_client_secret">Client secret</string>
+    <string name="drive_client_secret_kept">Leave empty to keep the saved one.</string>
+    <string name="drive_use_built_in_client">Use AquaScan\'s own client</string>
     <string name="drive_state_queued">Waiting to upload</string>
+    <string name="drive_state_connect">Connect Drive to upload</string>
     <string name="drive_state_uploading">Uploading to Drive…</string>
-    <string name="drive_state_uploaded">In Drive</string>
+    <string name="drive_state_uploaded">Uploaded to Drive</string>
     <string name="drive_state_failed">Upload failed</string>
+    <string name="drive_state_failed_why">Upload failed: %1$s</string>
     <string name="drive_upload">Upload to Drive</string>
 </resources>

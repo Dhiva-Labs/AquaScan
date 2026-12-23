@@ -210,7 +210,10 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
     /** Renames a saved PDF (a taken name gets a number added); false if the file could not be renamed. */
     fun renameDocument(f: File, title: String): Boolean {
         val renamed = storage.renameDocument(f, title)
-        if (renamed != null && lastExport == f) lastExport = renamed
+        if (renamed != null && renamed != f) {
+            if (lastExport == f) lastExport = renamed
+            cloud?.renamed(f, renamed)
+        }
         refreshLibrary()
         return renamed != null
     }

@@ -7,6 +7,11 @@ on:
 permissions:
   contents: read
 
+# A new push makes the checks of the one before it pointless. On main every commit is checked.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     strategy:

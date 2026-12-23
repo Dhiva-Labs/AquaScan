@@ -45,9 +45,13 @@ any other file in your Drive.
 
 ### What it accesses
 
-- The PDFs you upload, or that it uploads for you when *Upload new PDFs automatically* is on.
+- The PDFs you upload, and, while *Upload new PDFs automatically* is on, those you save after
+  connecting. You can switch this off before you connect. Documents that were on the phone before
+  are uploaded only when you ask for it.
 - The copies it creates in a folder named AquaScan in your Drive, with their names, sizes and
   checksums, which it uses to confirm an upload is complete.
+- The number Google uses for your Drive account, to notice when you connect a different one. It
+  does not ask for your name or email address.
 
 ### Where your data goes
 
@@ -56,8 +60,13 @@ never receives your documents, file names, sign-in tokens or any other Google us
 
 ### What is stored on your device
 
-Your Google sign-in token, encrypted with a key held in your device's Android Keystore, and a
-small record of which documents were uploaded. Both stay on your device.
+- Your Google sign-in token and, if you use your own Google Cloud client, its secret, encrypted
+  with a key held in your device's Android Keystore.
+- An encrypted record of your uploads: document names, sizes, checksums, their ids in Drive and the
+  addresses of unfinished uploads.
+- The number of your Drive account and the id of the AquaScan folder.
+
+All of it stays on your device and is sent to nobody but Google.
 
 ### No sharing or other use
 
@@ -67,7 +76,8 @@ advertising, and does not use it to develop, improve or train AI or machine-lear
 ### Removing access
 
 Choose *Disconnect* in AquaScan's Drive settings, or revoke access at any time at
-<https://myaccount.google.com/permissions>. Disconnecting, deleting a document in AquaScan or
+<https://myaccount.google.com/permissions>. *Disconnect* deletes the sign-in from the phone at once
+and asks Google to end it; if Google cannot be reached, AquaScan tells you. Disconnecting, deleting a document in AquaScan or
 uninstalling AquaScan never deletes anything from your Drive.
 
 ### Limited Use

@@ -3,7 +3,7 @@
 **AquaScan: PDF Scanner & OCR.** A free, private document scanner. It turns photos of pages into clean PDFs, and every step runs on your device.
 
 - **Free forever.** No ads, no account, no page limits, no watermark.
-- **Private.** No telemetry. Your library is encrypted with a key that never leaves the phone. The offline build has no internet access at all; the cloud build can optionally upload your PDFs to your own Google Drive ([details](docs/GOOGLE_DRIVE.md)).
+- **Private.** No telemetry. Your library is encrypted with a key that never leaves the phone. The offline build has no internet access at all; the cloud build can optionally upload your PDFs to your own Google Drive ([details](docs/GOOGLE_DRIVE.md)). How it is protected and how to report a problem: [SECURITY.md](SECURITY.md).
 - **Light.** Built to run well on low-memory phones and old laptops.
 - **Open source** under GPL-3.0-or-later.
 
@@ -63,7 +63,7 @@ Filters: `original`, `gray`, `bw`, `enhance`, `lighten`. Page sizes: `a4`, `lett
 ## Known limits
 
 - Page edges with very little contrast against the table (about 12 grey levels or less) are not found yet. A small learned edge model is planned for this.
-- No OCR yet. Planned: PaddleOCR models for English first, then Tamil, Hindi and other Indian languages.
+- Text recognition works for printed English, Tamil and Hindi. Handwriting and other languages are not supported yet.
 
 ## Roadmap
 

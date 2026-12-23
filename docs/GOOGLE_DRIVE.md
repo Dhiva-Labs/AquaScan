@@ -23,13 +23,24 @@ It copies [CloudDrop](https://github.com/Dhiva-Labs/CloudDrop)'s approach:
   AquaScan leaves its Drive copy alone; disconnecting keeps your files there.
 - **Resumable:** 8 MiB chunks in a Drive resumable session. The session is saved, so an
   upload continues after a network drop or an app restart.
-- **Retry with backoff:** 5 s, 10 s, 20 s … up to 15 minutes, for up to 10 tries; then the
-  document shows "Upload failed" and *Upload to Drive* tries again.
-- **Proof:** an upload counts as done only when Drive's `md5Checksum` matches the file.
+- **Retry with backoff:** 5 s, 10 s, 20 s … up to 15 minutes. Without a network it goes on for as
+  long as it takes; after 10 other failures the document shows why, and *Upload to Drive* tries
+  again. Android 15 and later keep apps in the background off the network, so uploads that stopped
+  for that reason go on when AquaScan is opened again.
+- **Proof:** an upload counts as done only when Drive's `md5Checksum` matches the document. The
+  record of it is dropped when the document is saved again or deleted, or another Google account is
+  connected, so "Uploaded to Drive" never speaks of a different file.
 - **Tokens:** the refresh token is encrypted with an AES-256-GCM key held in the Android
-  Keystore. *Disconnect* revokes it at Google and deletes it.
-- **Auto-upload:** on by default once you connect (switch in the Drive dialog). Nothing is
-  uploaded before you connect.
+  Keystore. *Disconnect* deletes it from the phone first, then revokes it at Google, and says so
+  when Google could not be reached.
+- **Upload records** are encrypted like the documents, and nothing about uploads is logged.
+- **Auto-upload:** on by default (the switch is there before you connect). It covers only PDFs saved
+  after connecting. Older documents are uploaded one by one with *Upload to Drive* or together
+  with *Upload all documents now*. One that you asked for before connecting goes to the account you
+  connect. When Google ends the access, new scans wait for the same account to come back; they are
+  not sent to a different one.
+- **Stopping:** switching auto-upload off, deleting a document and *Disconnect* count at once, also
+  while a request to Google hangs.
 
 Files go straight from the phone to Google. Dhiva Labs runs no server for this.
 
@@ -53,6 +64,18 @@ scope `drive.file` only, published).
 As Google's docs say for installed apps, this "secret" is not confidential. Builds without
 a client (forks, source builds) ask the user for their own in the Drive dialog
 (*Use my own Google Cloud client*).
+
+### Known limits of this client
+
+- **Anyone can use it.** The ID and secret can be read from any copy of the app, so another program
+  can show Google's consent page under AquaScan's name. If a user approves it there, that program can
+  open the files AquaScan uploaded (`drive.file` is granted per client). PKCE does not prevent this;
+  no installed app can. Approve the consent page only when you just tapped *Connect* in AquaScan.
+- **Google's policies prefer another type.** They ask for a client of the type that best matches the
+  platform, and Google calls the loopback redirect deprecated for mobile client types. The supported
+  way on Android needs Google Play Services, which would exclude F-Droid and de-Googled phones. If
+  Google ever refuses the Desktop client on phones, a Play-only build would need that library, and
+  everyone else can use a client of their own.
 
 ### Creating the client (once)
 

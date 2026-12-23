@@ -15,13 +15,16 @@ import java.util.concurrent.ConcurrentHashMap
 interface KeyWrapper {
     fun wrap(id: String, secret: ByteArray): ByteArray
     fun unwrap(id: String, wrapped: ByteArray): ByteArray
+
+    /** Removes the storage key for [id]. Whatever it protects is lost for good. */
+    fun delete(id: String)
 }
 
 /**
  * The library keys, each in its own wrapped file `<id>.key` in [dir].
  *
- * Documents matter more than tidiness here, so a key file is never deleted or
- * replaced. If the secure storage cannot open an existing key (some phones
+ * Documents matter more than tidiness here, so a key that was ever used is
+ * never deleted or replaced. If the secure storage cannot open an existing key (some phones
  * lose keys in a system update, others fail for a moment), old documents stay
  * sealed and are tried again later, and new ones get a new key.
  */
@@ -82,17 +85,25 @@ class KeyRing(
             ByteArray(32).also { random.nextBytes(it) },
         )
         val name = hex(key.id)
-        val wrapped = wrapper.wrap(name, key.secret)
-        // Use a key only after proving that it can be read back from disk.
-        check(wrapper.unwrap(name, wrapped).contentEquals(key.secret)) { "the key does not open again" }
-        if (dir.mkdirs()) syncFolder(dir.absoluteFile.parentFile)
         val tmp = File(dir, "$name.tmp")
-        FileOutputStream(tmp).use {
-            it.write(wrapped)
-            it.fd.sync()
-        }
         val file = File(dir, "$name$SUFFIX")
-        check(moveSafely(tmp, file) && file.readBytes().contentEquals(wrapped)) { "cannot store the key" }
+        try {
+            val wrapped = wrapper.wrap(name, key.secret)
+            // Use a key only after proving that it can be read back from disk.
+            check(wrapper.unwrap(name, wrapped).contentEquals(key.secret)) { "the key does not open again" }
+            if (dir.mkdirs()) syncFolder(dir.absoluteFile.parentFile)
+            FileOutputStream(tmp).use {
+                it.write(wrapped)
+                it.fd.sync()
+            }
+            check(moveSafely(tmp, file) && file.readBytes().contentEquals(wrapped)) { "cannot store the key" }
+        } catch (t: Throwable) {
+            // Nothing was encrypted with it: leave nothing behind.
+            tmp.delete()
+            file.delete()
+            runCatching { wrapper.delete(name) }
+            throw t
+        }
         open[name] = key
         return key
     }

@@ -5,10 +5,12 @@
     ./scripts/check-apk.py offline|cloud debug|release merged/AndroidManifest.xml app.apk
 
 - The permissions are exactly the expected ones (no internet in the offline build).
-- No component is present, or reachable from other apps, that we did not choose.
-  This catches libraries that add their own, such as ONNX Runtime's telemetry.
+- No component is present, or reachable from other apps, that we did not choose,
+  and nothing else starts together with the app. This catches libraries that
+  add their own, such as ONNX Runtime's telemetry.
 - Backups and unencrypted traffic are off; release builds are not debuggable.
-- Native libraries are hardened and load on phones with 16 KB memory pages.
+- The native libraries are the expected ones, for every kind of phone. They are
+  hardened and load on phones with 16 KB memory pages.
 
 Needs readelf (binutils).
 """
@@ -36,6 +38,23 @@ COMPONENTS = {
     # CameraX: holds settings, is disabled and never runs.
     "androidx.camera.core.impl.MetadataHolderService": False,
 }
+# What androidx.startup runs when the app starts.
+INITIALIZERS = {
+    "androidx.emoji2.text.EmojiCompatInitializer",
+    "androidx.lifecycle.ProcessLifecycleInitializer",
+    "androidx.profileinstaller.ProfileInstallerInitializer",
+}
+ABIS = {"arm64-v8a", "armeabi-v7a", "x86_64"}
+LIBRARIES = {
+    "libaquascan_jni.so",
+    "libonnxruntime.so",
+    "libonnxruntime4j_jni.so",
+    # CameraX: converts camera frames.
+    "libimage_processing_util_jni.so",
+    "libsurface_util_jni.so",
+    # Compose: draws paths.
+    "libandroidx.graphics.path.so",
+}
 CLOUD_COMPONENTS = {f"{APP}.cloud.DriveReturnActivity": True}
 
 errors = []
@@ -57,6 +76,8 @@ def check_manifest(path, flavor, release):
     app = root.find("application")
     expect(app.get(A + "allowBackup") == "false", "allowBackup is not false")
     expect(app.get(A + "usesCleartextTraffic") == "false", "usesCleartextTraffic is not false")
+    # It would override usesCleartextTraffic.
+    expect(app.get(A + "networkSecurityConfig") is None, "a network security config is set")
     if release:
         expect(app.get(A + "debuggable") in (None, "false"), "the release build is debuggable")
 
@@ -73,13 +94,23 @@ def check_manifest(path, flavor, release):
             expect(exported == allowed[name], f"{tag} {name}: exported is {exported}, expected {allowed[name]}")
             if name.startswith("androidx.") and exported:
                 expect(e.get(A + "permission") == "android.permission.DUMP", f"{name} is not guarded")
+            if name == "androidx.startup.InitializationProvider":
+                started = {m.get(A + "name") for m in e.findall("meta-data")}
+                expect(started <= INITIALIZERS, f"starts with the app: {sorted(started - INITIALIZERS)}")
 
 
 def check_native(path):
     seen = set()
     with zipfile.ZipFile(path) as apk, tempfile.TemporaryDirectory() as tmp:
         for entry in apk.namelist():
+            # Code can hide under any name, so look at what a file is.
+            with apk.open(entry) as f:
+                native = f.read(4) == b"\x7fELF"
+            if not native:
+                expect(not entry.endswith(".so"), f"{entry}: not a library")
+                continue
             if not re.fullmatch(r"lib/[^/]+/[^/]+\.so", entry):
+                errors.append(f"native code in an unexpected place: {entry}")
                 continue
             abi, lib = entry.split("/")[1:]
             seen.add((abi, lib))
@@ -93,7 +124,9 @@ def check_native(path):
             if abi in ("arm64-v8a", "x86_64"):
                 aligns = [int(m, 16) for m in re.findall(r"^\s*LOAD\s.*\s(0x[0-9a-f]+)$", out, re.M)]
                 expect(aligns and min(aligns) >= 0x4000, f"{entry}: not aligned for 16 KB pages")
-    expect(any(lib == "libaquascan_jni.so" for _, lib in seen), "the AquaScan core is missing")
+    wanted = {(abi, lib) for abi in ABIS for lib in LIBRARIES}
+    expect(seen <= wanted, f"unexpected native libraries: {sorted(seen - wanted)}")
+    expect(wanted <= seen, f"missing native libraries: {sorted(wanted - seen)}")
     return sorted(seen)
 
 
