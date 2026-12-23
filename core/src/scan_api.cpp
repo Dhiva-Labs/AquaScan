@@ -74,12 +74,14 @@ int aq_render_size(int photo_width, int photo_height, int photo_channels, const 
     aq::RenderSpec s;
     if (!out || photo_width <= 0 || photo_height <= 0 || photo_width > kMaxSide || photo_height > kMaxSide || !read_spec(spec, &s))
         return AQ_ERR_ARG;
-    const aq::PageDims d = aq::render_dims(photo_width, photo_height, photo_channels, s);
-    if (d.width <= 0) return AQ_ERR_ARG;
-    out[0] = d.width;
-    out[1] = d.height;
-    out[2] = d.channels;
-    return AQ_OK;
+    return guarded([&] {
+        const aq::PageDims d = aq::render_dims(photo_width, photo_height, photo_channels, s);
+        if (d.width <= 0) return static_cast<int>(AQ_ERR_ARG);
+        out[0] = d.width;
+        out[1] = d.height;
+        out[2] = d.channels;
+        return static_cast<int>(AQ_OK);
+    });
 }
 
 int aq_render_page(aq_image_view photo, const aq_page_spec* spec, uint8_t* dst, size_t dst_len) {

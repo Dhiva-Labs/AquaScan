@@ -44,7 +44,7 @@ class PageFinder private constructor(private val session: OrtSession, /** What r
     fun find(image: ScanImage): Detection? = find(image.pixels, null, image.width, image.height, image.channels, image.stride)
 
     private fun find(px: ByteArray?, buf: ByteBuffer?, w: Int, h: Int, ch: Int, stride: Int): Detection? {
-        if (!turn.tryLock(PATIENCE_S, TimeUnit.SECONDS)) throw AquaScanException("the page finder does not come back")
+        if (!turn.tryLock(PATIENCE_S, TimeUnit.SECONDS)) error("the page finder does not come back")
         try {
             return search(px, buf, w, h, ch, stride)
         } finally {

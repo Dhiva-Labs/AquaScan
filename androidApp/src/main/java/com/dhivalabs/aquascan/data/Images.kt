@@ -179,11 +179,15 @@ object Images {
         return if (turns % 2 == 1) ScanImage(h, w, 3, dst) else ScanImage(w, h, 3, dst)
     }
 
+    /**
+     * Front cameras mark a selfie as mirrored, to show it as a mirror would.
+     * That is left out: it would turn the text on a page round.
+     */
     private fun exifQuarterTurns(bytes: ByteArray): Int = try {
         when (ExifInterface(bytes.inputStream()).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
-            ExifInterface.ORIENTATION_ROTATE_90 -> 1
-            ExifInterface.ORIENTATION_ROTATE_180 -> 2
-            ExifInterface.ORIENTATION_ROTATE_270 -> 3
+            ExifInterface.ORIENTATION_ROTATE_90, ExifInterface.ORIENTATION_TRANSPOSE -> 1
+            ExifInterface.ORIENTATION_ROTATE_180, ExifInterface.ORIENTATION_FLIP_VERTICAL -> 2
+            ExifInterface.ORIENTATION_ROTATE_270, ExifInterface.ORIENTATION_TRANSVERSE -> 3
             else -> 0
         }
     } catch (_: Exception) {

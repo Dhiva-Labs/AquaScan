@@ -15,6 +15,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 /** Runs the trained page finder that ships in the app. */
@@ -150,5 +151,13 @@ class PageFinderTest {
         assertEquals(classic, e.detect(img))
         assertNull(e.finder)
         assertFailsWith<Exception> { PageFinder.load(ByteArray(10)) }
+    }
+
+    @Test
+    fun anOddPictureDoesNotCostTheFinder() = withModel { finder ->
+        val strip = ScanImage(20, 32_000, 3, ByteArray(20 * 32_000 * 3))
+        assertFailsWith<AquaScanException> { finder.find(strip) }
+        assertEquals(NativeScanEngine().detect(strip), engine.detect(strip))
+        assertSame(finder, engine.finder)
     }
 }

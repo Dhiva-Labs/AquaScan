@@ -56,6 +56,8 @@ class NativeScanEngine : ScanEngine {
         val f = finder ?: return classic()
         return try {
             search(f)
+        } catch (_: AquaScanException) {
+            classic()  // about this one picture: odd in size, or memory was short
         } catch (_: Exception) {
             finder = null
             f.close()
