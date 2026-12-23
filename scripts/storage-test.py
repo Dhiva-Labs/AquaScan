@@ -61,16 +61,21 @@ def what_the_app_does() -> None:
     """For the log of a failed run: what the app reported, and where its threads are."""
     pid = adb("shell", f"pidof {PKG}", ok=False).decode().strip()
     print(f"--- log of the app (process {pid or 'gone'})")
-    print(adb("logcat", "-d", f"--pid={pid}", ok=False).decode(errors="replace")[-6000:] if pid else "")
+    lines = adb("logcat", "-d", ok=False).decode(errors="replace").splitlines()
+    camera = re.compile(r"CameraX|ImageCapture|TakePicture|CapturePipeline|CXCP|Camera3|CameraService|CameraProvider|Toast|ANR in|EmulatedCamera", re.I)
+    lines = [x[:300] for x in lines if "EGL_emulation" not in x and (pid and re.search(rf"\b{pid}\b", x) or camera.search(x))]
+    print("\n".join(lines[-160:]))
     print(adb("logcat", "-b", "crash", "-d", ok=False).decode(errors="replace")[-3000:])
+    print(app("ls -l files/originals files/scratch cache", ok=False).decode(errors="replace"))
     if pid:
         adb("root", ok=False)
         adb("wait-for-device")
         time.sleep(2)
-        for part in re.split(r"\n\n", adb("shell", f"debuggerd -b {pid}", ok=False).decode(errors="replace")):
-            if re.search(r"onnxruntime|aquascan|CameraX", part):
-                print("\n".join(part.splitlines()[:24]))
-        print(adb("shell", f"top -H -b -n 1 -p {pid} | head -20", ok=False).decode(errors="replace"))
+        for part in adb("shell", f"debuggerd -b {pid}", ok=False).decode(errors="replace").split("\n\n"):
+            calls = [x.strip()[:160] for x in part.splitlines() if re.search(r"onnxruntime|aquascan|androidx", x)]
+            if calls:
+                print("\n".join([part.splitlines()[0], *calls[:12]]))
+        print(adb("shell", f"top -H -b -n 1 -p {pid} | head -16", ok=False).decode(errors="replace"))
 
 
 def tap(label: str, wait: float = 30) -> None:
@@ -169,6 +174,8 @@ def main() -> None:
     ready = until(lambda: b"page finder ready" in adb("logcat", "-d", "-s", "AquaScan"), 30)
     check("the page finder starts", ready)
     print(adb("logcat", "-d", "-s", "AquaScan").decode(errors="replace"))
+    for tag in ("ImageCapture", "TakePictureManager", "CapturePipeline", "CameraX", "CXCP"):
+        adb("shell", f"setprop log.tag.{tag} DEBUG")
     if not ready:
         what_the_app_does()
 
