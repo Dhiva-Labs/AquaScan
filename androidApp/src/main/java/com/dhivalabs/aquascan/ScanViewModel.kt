@@ -9,12 +9,6 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
-import android.os.ParcelFileDescriptor
-import android.provider.DocumentsContract
-import android.provider.OpenableColumns
-import android.system.ErrnoException
-import android.system.Os
-import android.system.OsConstants
 import android.util.Log
 import android.util.LruCache
 import androidx.compose.runtime.getValue
@@ -42,13 +36,12 @@ import com.dhivalabs.aquascan.core.ocr.OcrLanguage
 import com.dhivalabs.aquascan.data.Decoded
 import com.dhivalabs.aquascan.data.Images
 import com.dhivalabs.aquascan.data.Ocr
+import com.dhivalabs.aquascan.data.PickedFile
 import com.dhivalabs.aquascan.data.Storage
 import com.dhivalabs.aquascan.data.toBitmap
 import java.io.File
-import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
-import java.io.OutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -687,68 +680,7 @@ class ScanViewModel(app: Application, private val saved: SavedStateHandle) : And
         }
     }
 
-    /**
-     * Replaces what is at [uri]. When it fails half way, a file made for this
-     * is deleted again, and an older one gets its content back.
-     */
-    private fun writeToUri(uri: Uri, content: () -> InputStream) {
-        val resolver = getApplication<Application>().contentResolver
-        val size = runCatching {
-            resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { if (it.moveToFirst() && !it.isNull(0)) it.getLong(0) else null }
-        }.getOrNull()
-        val before = storage.vault.scratchFile()
-        try {
-            // An old file that can be read but not kept, because the phone is full for example, is not replaced.
-            val old = runCatching { resolver.openInputStream(uri) }.getOrNull()
-            val kept = old?.use { copyUnlessEmpty(it, before) } ?: false
-            var replacing = false
-            try {
-                // All of it is read once before anything is replaced: a document can be damaged further in.
-                content().use { it.copyTo(NOWHERE) }
-                replacing = true
-                content().use { replaceAt(uri, it) }
-            } catch (t: Throwable) {
-                runCatching {
-                    if (kept) { if (replacing) storage.vault.input(before).use { replaceAt(uri, it) } }
-                    else if (size == 0L) DocumentsContract.deleteDocument(resolver, uri)
-                }
-                throw t
-            }
-        } finally {
-            before.delete()
-        }
-    }
-
-    /** Encrypted, into [file]. Needs no room on the phone for an empty one: that is a new file, maybe on a memory card. */
-    private fun copyUnlessEmpty(from: InputStream, file: File): Boolean {
-        val first = from.read()
-        if (first < 0) return false
-        storage.vault.output(file).use {
-            it.write(first)
-            from.copyTo(it)
-        }
-        return true
-    }
-
-    private fun replaceAt(uri: Uri, content: InputStream) {
-        val resolver = getApplication<Application>().contentResolver
-        // "wt" empties a file that is replaced; plain "w" may keep the end of
-        // a longer old one. A few providers only know "w".
-        val out = runCatching { resolver.openOutputStream(uri, "wt") }.getOrNull()
-            ?: resolver.openFileDescriptor(uri, "w")?.let {
-                runCatching { Os.ftruncate(it.fileDescriptor, 0) }  // impossible, and not needed, for a pipe
-                ParcelFileDescriptor.AutoCloseOutputStream(it)
-            } ?: throw IOException("cannot open the file")
-        out.use {
-            content.copyTo(it)
-            // In shared storage Android first accepts more than fits, and drops it later. Only this tells.
-            if (it is FileOutputStream) try {
-                Os.fsync(it.fd)
-            } catch (e: ErrnoException) {
-                if (e.errno != OsConstants.EINVAL) throw e  // that one means a pipe to another app
-            }
-        }
-    }
+    private fun writeToUri(uri: Uri, content: () -> InputStream) = PickedFile(getApplication(), uri, storage.vault).replace(content)
 
     // Building a scan ----------------------------------------------------------
 
@@ -1020,6 +952,8 @@ class ScanViewModel(app: Application, private val saved: SavedStateHandle) : And
         clearCaches()
         revision++
         store(null)
+        // Nobody writes drafts any more when saving went on after the screen was closed.
+        disk.launch { newText.getAndSet(null)?.let { storage.writeOpenText(it.text) } }
         dropPhotos()
     }
 
@@ -1303,11 +1237,5 @@ class ScanViewModel(app: Application, private val saved: SavedStateHandle) : And
         const val MAX_PHOTO_BYTES = 200L * 1024 * 1024
 
         const val DRAFT_RETRY_MS = 5_000L
-
-        /** Takes everything and keeps nothing. */
-        val NOWHERE = object : OutputStream() {
-            override fun write(b: Int) = Unit
-            override fun write(b: ByteArray, off: Int, len: Int) = Unit
-        }
     }
 }
