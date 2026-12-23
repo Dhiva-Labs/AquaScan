@@ -29,7 +29,7 @@ PERMISSIONS = {
 # Name -> may other apps reach it?
 COMPONENTS = {
     f"{APP}.MainActivity": True,
-    "androidx.core.content.FileProvider": False,
+    f"{APP}.data.DocumentProvider": False,
     "androidx.startup.InitializationProvider": False,
     # Only the system can use it (guarded by android.permission.DUMP).
     "androidx.profileinstaller.ProfileInstallReceiver": True,

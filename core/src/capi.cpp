@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "aquascan/aquascan.h"
 
+#include <algorithm>
 #include <climits>
 #include <cmath>
 #include <cstdio>
@@ -150,7 +151,18 @@ int aq_warp(aq_image_view v, const float quad[8], int width, int height, aq_imag
     return guarded([&]() -> int {
         aq::Quad q;
         if (!to_quad(quad, &q) || !valid(v)) return AQ_ERR_ARG;
-        if (width <= 0 || height <= 0) aq::quad_output_size(q, &width, &height);
+        if (width <= 0 || height <= 0) {
+            aq::quad_output_size(q, &width, &height);
+            // A crop of a long, thin photo can have two long sides that meet in
+            // a point. There is nothing to gain from many more pixels than the
+            // photo has, and such an output may not fit in memory.
+            const double limit = 2.0 * v.width * v.height, pixels = static_cast<double>(width) * height;
+            if (pixels > limit) {
+                const double s = std::sqrt(limit / pixels);
+                width = std::max(1, static_cast<int>(width * s));
+                height = std::max(1, static_cast<int>(height * s));
+            }
+        }
         if (!size_ok(width, height, v.channels == 1 ? 1 : 3)) return AQ_ERR_ARG;
         aq::Image img;
         if (!import(v, &img)) return AQ_ERR_ARG;

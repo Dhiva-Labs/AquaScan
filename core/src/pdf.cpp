@@ -105,6 +105,17 @@ bool PdfWriter::fail(const std::string& msg) {
     return false;
 }
 
+// PDF numbers always use a point, whatever the decimal separator of the
+// user's language is ("%.3f" follows it on desktop systems).
+static std::string number(double v, int decimals) {
+    long long unit = 1;
+    for (int i = 0; i < decimals; ++i) unit *= 10;
+    const long long n = std::llround(std::fabs(v) * static_cast<double>(unit));
+    char buf[48];
+    std::snprintf(buf, sizeof buf, "%s%lld.%0*lld", v < 0 && n != 0 ? "-" : "", n / unit, decimals, n % unit);
+    return buf;
+}
+
 void PdfWriter::printf_out(const char* fmt, ...) {
     char buf[1024];
     va_list ap;
@@ -310,9 +321,8 @@ bool PdfWriter::add_page(const Image& img, const PageSize& size, const std::vect
                                                         : write_jpeg_stream(img_id, img);
     if (!ok) return false;
 
-    char buf[256];
-    std::snprintf(buf, sizeof buf, "q %.3f 0 0 %.3f %.3f %.3f cm /Im0 Do Q\n", iw, ih, ox, oy);
-    std::string content = buf;
+    std::string content = "q " + number(iw, 3) + " 0 0 " + number(ih, 3) + " " + number(ox, 3) + " " + number(oy, 3) +
+                          " cm /Im0 Do Q\n";
 
     // Invisible text layer: each line sits on its box's bottom edge, one em
     // tall, stretched with Tz to the box width, so selection matches the scan.
@@ -330,8 +340,7 @@ bool PdfWriter::add_page(const Image& img, const PageSize& size, const std::vect
         const float x = ox + t.x0 * sx;
         const float y = oy + ih - t.y1 * sy;
         const float tz = 100.0f * w / (static_cast<float>(codes.size()) * 0.5f * h);
-        std::snprintf(buf, sizeof buf, "/F0 %.2f Tf %.2f Tz 1 0 0 1 %.2f %.2f Tm <", h, tz, x, y);
-        content += buf;
+        content += "/F0 " + number(h, 2) + " Tf " + number(tz, 2) + " Tz 1 0 0 1 " + number(x, 2) + " " + number(y, 2) + " Tm <";
         for (uint16_t c : codes) append_hex(content, c);
         content += "> Tj\n";
     }
@@ -346,8 +355,8 @@ bool PdfWriter::add_page(const Image& img, const PageSize& size, const std::vect
 
     const int page_id = new_object();
     begin_object(page_id);
-    printf_out("<< /Type /Page /Parent %d 0 R /MediaBox [0 0 %.3f %.3f] /Resources << /XObject << /Im0 %d 0 R >>",
-               pages_id_, pw, ph, img_id);
+    printf_out("<< /Type /Page /Parent %d 0 R /MediaBox [0 0 %s %s] /Resources << /XObject << /Im0 %d 0 R >>",
+               pages_id_, number(pw, 3).c_str(), number(ph, 3).c_str(), img_id);
     if (font_id) printf_out(" /Font << /F0 %d 0 R >>", font_id);
     printf_out(" >> /Contents %d 0 R >>\nendobj\n", content_id);
     page_ids_.push_back(page_id);

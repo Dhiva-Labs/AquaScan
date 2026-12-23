@@ -8,9 +8,11 @@ import android.graphics.ColorSpace
 import android.graphics.Rect
 import android.os.Build
 import androidx.exifinterface.media.ExifInterface
+import com.dhivalabs.aquascan.AquaScanApp
 import com.dhivalabs.aquascan.core.ScanEngine
 import com.dhivalabs.aquascan.core.ScanImage
 import java.io.File
+import java.io.IOException
 import kotlin.math.min
 
 /** A decoded photo plus how much smaller it is than the full-size original. */
@@ -39,9 +41,8 @@ object Images {
     private const val STRIP_ROWS = 512
     private const val STRIPS_ABOVE = 5_000_000L
 
-    /** The stored photo with its size and rotation. The one place that reads originals. */
-    private class Source(file: File) {
-        val bytes: ByteArray = file.readBytes()
+    /** The stored photo, decrypted, with its size and rotation. The one place that reads originals. */
+    private class Source(val bytes: ByteArray) {
         val width: Int
         val height: Int
         val turns: Int
@@ -55,9 +56,16 @@ object Images {
         }
     }
 
-    /** Upright size of the original (after EXIF rotation) without decoding it. */
+    /** Null when the photo is missing or damaged. */
+    private fun read(file: File): Source? = try {
+        Source(AquaScanApp.storage.vault.read(file))
+    } catch (_: IOException) {
+        null
+    }
+
+    /** Upright size of the original (after EXIF rotation) without decoding it; 0 x 0 when it cannot be read. */
     fun orientedSize(file: File): Pair<Int, Int> {
-        val s = Source(file)
+        val s = read(file) ?: return 0 to 0
         return if (s.turns % 2 == 1) s.height to s.width else s.width to s.height
     }
 
@@ -68,7 +76,7 @@ object Images {
      */
     @Suppress("UNUSED_PARAMETER")
     fun decode(file: File, maxPixels: Long, engine: ScanEngine): Decoded? {
-        val s = Source(file)
+        val s = read(file) ?: return null
         if (s.width <= 0 || s.height <= 0) return null
         var sample = 1
         while (s.width.toLong() / sample * (s.height / sample) > maxPixels) sample *= 2

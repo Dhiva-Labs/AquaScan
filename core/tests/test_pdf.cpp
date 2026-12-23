@@ -1,3 +1,4 @@
+#include <clocale>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -143,6 +144,23 @@ TEST(pdf_title_in_other_scripts) {
 }
 
 #if !defined(_WIN32)
+// Desktop systems print "595,280" in many languages; a PDF needs "595.280".
+TEST(pdf_numbers_ignore_the_locale) {
+    const char* set = nullptr;
+    for (const char* name : {"de_DE.UTF-8", "de_DE.utf8", "fr_FR.UTF-8", "German_Germany.1252"})
+        if ((set = std::setlocale(LC_NUMERIC, name))) break;
+    aq::PdfWriter w;
+    CHECK(w.open("locale.pdf", {}));
+    CHECK(w.add_page(aq::Image(100, 100, 1), aq::PageSize{595.28f, 841.89f, 0}, {{"x", 10, 10, 50.5f, 20.25f}}));
+    CHECK(w.close());
+    std::setlocale(LC_NUMERIC, "C");
+    const std::string s = read_file("locale.pdf");
+    CHECK(s.find("/MediaBox [0 0 595.280 841.890]") != std::string::npos);
+    CHECK(s.find("q 595.280 0 0 595.280 0.000 123.305 cm") != std::string::npos);
+    if (!set) std::printf("  (no comma locale on this system)\n");
+    std::remove("locale.pdf");
+}
+
 TEST(pdf_to_descriptor) {
     // The way the app writes: a file that has no name any more.
     const int fd = open("test_fd.pdf", O_RDWR | O_CREAT | O_TRUNC, 0600);

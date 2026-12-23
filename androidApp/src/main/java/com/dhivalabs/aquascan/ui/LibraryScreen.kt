@@ -68,6 +68,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -89,13 +90,15 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.core.content.FileProvider
 import com.dhivalabs.aquascan.R
 import com.dhivalabs.aquascan.ScanViewModel
 import com.dhivalabs.aquascan.Screen
 import com.dhivalabs.aquascan.SortOrder
 import com.dhivalabs.aquascan.cloud.CloudSync
+import com.dhivalabs.aquascan.data.DocumentProvider
 import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -107,13 +110,12 @@ fun LibraryScreen(vm: ScanViewModel) {
     }
     fun importPhotos() = pickImages.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
 
-    var saveTarget by remember { mutableStateOf<File?>(null) }
+    // Kept while the system's file picker is open, which can outlive this activity.
+    var saveTarget by rememberSaveable { mutableStateOf<String?>(null) }
     val saveToDevice = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
-        val f = saveTarget
-        if (uri != null && f != null) {
-            vm.copyToUri(f, uri)
-            Toast.makeText(ctx, R.string.saved_to_device, Toast.LENGTH_SHORT).show()
-        }
+        fun done(ok: Boolean) =
+            Toast.makeText(ctx, if (ok) R.string.saved_to_device else R.string.save_failed, Toast.LENGTH_SHORT).show()
+        if (uri != null) vm.storage.document(saveTarget)?.let { vm.copyToUri(it, uri, ::done) } ?: done(false)
         saveTarget = null
     }
     var toDelete by remember { mutableStateOf<File?>(null) }
@@ -130,8 +132,9 @@ fun LibraryScreen(vm: ScanViewModel) {
     LaunchedEffect(notice) {
         if (notice != null) {
             vm.exportNotice = null
+            val encrypted = withContext(Dispatchers.IO) { vm.storage.isEncrypted(notice) }
             val r = snackbar.showSnackbar(
-                ctx.getString(R.string.export_done, notice.nameWithoutExtension),
+                ctx.getString(if (encrypted) R.string.export_done else R.string.export_done_plain, notice.nameWithoutExtension),
                 actionLabel = ctx.getString(R.string.action_share),
                 withDismissAction = true,
                 duration = SnackbarDuration.Long,
@@ -219,7 +222,8 @@ fun LibraryScreen(vm: ScanViewModel) {
                 ExtendedFloatingActionButton(
                     onClick = { vm.startScan() },
                     shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
-                    icon = { Ic(R.drawable.ic_camera, null) },
+                    // The button hides its text from screen readers, so the icon has to speak.
+                    icon = { Ic(R.drawable.ic_camera, stringResource(R.string.action_scan)) },
                     text = { Text(stringResource(R.string.action_scan)) },
                     expanded = docs.size < 4 || scrollBehavior.state.collapsedFraction < 0.5f,
                     modifier = Modifier.pressScale(),
@@ -253,7 +257,7 @@ fun LibraryScreen(vm: ScanViewModel) {
                         val actions = DocActions(
                             open = { openPdf(ctx, f) },
                             share = { sharePdf(ctx, f) },
-                            save = { saveTarget = f; saveToDevice.launch(f.name) },
+                            save = { saveTarget = f.name; saveToDevice.launch(f.name) },
                             rename = { toRename = f },
                             delete = { toDelete = f },
                             cloud = vm.cloud,
@@ -520,7 +524,7 @@ fun SortOrder.label(): Int = when (this) {
     SortOrder.SIZE -> R.string.sort_size
 }
 
-private fun uriFor(ctx: Context, f: File) = FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", f)
+private fun uriFor(ctx: Context, f: File) = DocumentProvider.uri(ctx, f)
 
 private fun sharePdf(ctx: Context, f: File) {
     val send = Intent(Intent.ACTION_SEND).apply {

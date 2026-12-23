@@ -1,6 +1,7 @@
 package com.dhivalabs.aquascan.core
 
 import java.io.File
+import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import kotlin.math.hypot
 import kotlin.test.Test
@@ -111,6 +112,28 @@ class NativeScanEngineTest {
         assertTrue(text.contains("/BitsPerComponent 1"))  // the black-and-white page
         assertTrue(text.contains("/DCTDecode"))           // the color and gray pages
         println("export: 3 pages, ${bytes.size / 1024} KB")
+    }
+
+    /** How Android saves: into a file that has no name any more, then read back through a second descriptor. */
+    @Test
+    fun documentExportsToANamelessFile() {
+        if (!File("/proc/self/fd").isDirectory) return println("    SKIP: needs /proc")
+        val file = File.createTempFile("scratch", null, outDir)
+        RandomAccessFile(file, "rw").use { write ->
+            RandomAccessFile(file, "r").use { read ->
+                // Java has no public way to get the number of a descriptor.
+                val fd = File("/proc/self/fd").listFiles()!!.filter { runCatching { it.canonicalPath }.getOrNull() == file.canonicalPath }
+                    .minOf { it.name.toInt() }
+                assertTrue(file.delete())
+                engine.exportPages(listOf(Page("1", "a"), Page("2", "a")), engine.openPdf(fd), loadOriginal = { photo(w = 400, h = 300) })
+                val text = String(ByteArray(read.length().toInt()).also { read.readFully(it) }, Charsets.ISO_8859_1)
+                assertTrue(text.startsWith("%PDF-1.7") && text.trimEnd().endsWith("%%EOF"))
+                assertTrue("/Count 2" in text)
+                assertTrue("/Title" !in text)
+                write.length()  // still open: the core closed only its own copy
+            }
+        }
+        assertFailsWith<AquaScanException> { engine.openPdf(-1) }
     }
 
     @Test
