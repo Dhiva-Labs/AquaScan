@@ -16,7 +16,7 @@ import java.nio.ByteOrder
  * All buffers are allocated once and reused, so a running camera creates no
  * garbage. Calls are serialised; one finder serves the whole app.
  */
-class PageFinder private constructor(private val session: OrtSession) : AutoCloseable {
+class PageFinder private constructor(private val session: OrtSession, /** What runs the network. */ val runtime: String) : AutoCloseable {
     private val input = direct(3 * INPUT_HEIGHT * INPUT_WIDTH)
     private val maps = direct(4 * MAP_HEIGHT * MAP_WIDTH)
     private val score = direct(1)
@@ -122,12 +122,23 @@ class PageFinder private constructor(private val session: OrtSession) : AutoClos
                     setIntraOpNumThreads(threads)
                 }
             }
-            val session = try {
-                options(true).use { OnnxOcrModel.env.createSession(model, it) }
-            } catch (_: Exception) {
-                options(false).use { OnnxOcrModel.env.createSession(model, it) }
+            // The first run is the slowest and shows whether the network works
+            // here at all, so it is done before the finder is used.
+            fun start(xnnpack: Boolean, runtime: String): PageFinder {
+                val finder = PageFinder(options(xnnpack).use { OnnxOcrModel.env.createSession(model, it) }, runtime)
+                try {
+                    finder.find(ScanImage(INPUT_WIDTH, INPUT_HEIGHT, 1, ByteArray(INPUT_WIDTH * INPUT_HEIGHT)))
+                } catch (e: Exception) {
+                    finder.close()
+                    throw e
+                }
+                return finder
             }
-            return PageFinder(session)
+            return try {
+                start(true, "XNNPACK")
+            } catch (_: Exception) {
+                start(false, "CPU")
+            }
         }
 
         private fun direct(floats: Int): ByteBuffer = ByteBuffer.allocateDirect(4 * floats).order(ByteOrder.nativeOrder())

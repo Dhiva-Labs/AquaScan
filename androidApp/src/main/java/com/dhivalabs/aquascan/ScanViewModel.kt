@@ -10,6 +10,7 @@ import android.graphics.Color
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.provider.DocumentsContract
+import android.util.Log
 import android.util.LruCache
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -89,10 +90,14 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
         // The page finder is optional: without it, pages are found by the classic edge search.
         viewModelScope.launch(Dispatchers.Default) {
             engine.finder = try {
-                PageFinder.load(app.assets.open("models/pagenet.onnx").use { it.readBytes() })
-            } catch (_: Exception) {
+                PageFinder.load(app.assets.open("models/pagenet.onnx").use { it.readBytes() }).also {
+                    Log.i("AquaScan", "page finder ready: ${it.runtime}, ${it.lastMillis} ms")
+                }
+            } catch (e: Exception) {
+                Log.w("AquaScan", "no page finder", e)
                 null
-            } catch (_: LinkageError) {
+            } catch (e: LinkageError) {
+                Log.w("AquaScan", "no page finder", e)
                 null
             }
         }

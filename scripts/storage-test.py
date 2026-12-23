@@ -57,6 +57,22 @@ def screen() -> str:
     return ""
 
 
+def what_the_app_does() -> None:
+    """For the log of a failed run: what the app reported, and where its threads are."""
+    pid = adb("shell", f"pidof {PKG}", ok=False).decode().strip()
+    print(f"--- log of the app (process {pid or 'gone'})")
+    print(adb("logcat", "-d", f"--pid={pid}", ok=False).decode(errors="replace")[-6000:] if pid else "")
+    print(adb("logcat", "-b", "crash", "-d", ok=False).decode(errors="replace")[-3000:])
+    if pid:
+        adb("root", ok=False)
+        adb("wait-for-device")
+        time.sleep(2)
+        for part in re.split(r"\n\n", adb("shell", f"debuggerd -b {pid}", ok=False).decode(errors="replace")):
+            if re.search(r"onnxruntime|aquascan|CameraX", part):
+                print("\n".join(part.splitlines()[:24]))
+        print(adb("shell", f"top -H -b -n 1 -p {pid} | head -20", ok=False).decode(errors="replace"))
+
+
 def tap(label: str, wait: float = 30) -> None:
     end = time.time() + wait
     while True:
@@ -68,6 +84,7 @@ def tap(label: str, wait: float = 30) -> None:
             adb("shell", f"input tap {(x0 + x1) // 2} {(y0 + y1) // 2}")
             return
         if time.time() > end:
+            what_the_app_does()
             labels = sorted(set(re.findall(r'(?:text|content-desc)="([^"]+)"', xml)))
             sys.exit(f'"{label}" is not on the screen. There is: {labels}')
         time.sleep(1)
@@ -148,6 +165,12 @@ def main() -> None:
     check("a leftover camera file is gone", "CameraX123.tmp" not in files("cache"))
     keys = [f for f in files("files/vault") if f.endswith(".key")]
     check("there is one library key", len(keys) == 1, files("files/vault"))
+
+    ready = until(lambda: b"page finder ready" in adb("logcat", "-d", "-s", "AquaScan"), 30)
+    check("the page finder starts", ready)
+    print(adb("logcat", "-d", "-s", "AquaScan").decode(errors="replace"))
+    if not ready:
+        what_the_app_does()
 
     tap("Scan")
     tap("Capture", 40)
