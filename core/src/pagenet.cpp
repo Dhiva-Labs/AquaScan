@@ -515,9 +515,9 @@ bool end_line(const SidePts& s, bool start, V* at, V* dir) {
     *at = {mx, my};
     *dir = {std::cos(th), std::sin(th)};
     // A bent side goes on in the direction it has at the end, not in that of
-    // the whole piece. Next to the photo's edge the end is not to be trusted:
-    // there the network rounds the outline off.
-    if (c < 12 || depth(p[start ? skip : n - 1 - skip]) < 3) return true;
+    // the whole piece. But where it leaves the photo, the network lets it fade
+    // into the edge, and that is no bend.
+    if (c < 12 || (s.cut > 0 && depth(p[start ? skip : n - 1 - skip]) < 3)) return true;
     const V along = *dir, across{-along.y, along.x};
     Fit fit(3);
     double end = 0, last = 0;
