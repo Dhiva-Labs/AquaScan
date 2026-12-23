@@ -41,7 +41,7 @@ two change together.
 
 | | |
 | --- | --- |
-| SHA-256 | `e4c3395810a8cec468fa54e6c7301381cddfa0763b6309848b9645fcd768988c` |
+| SHA-256 | `80c895881d1c9a48e1119b7d595b67c1944f1e5470aa8e142fe5536478caca20` |
 | Photos | 64,500 generated ones, 1,000 of them for checking only |
 | Steps | 24,500 |
 
