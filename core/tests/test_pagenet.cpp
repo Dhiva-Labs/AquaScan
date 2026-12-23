@@ -149,6 +149,21 @@ TEST(pagenet_marks_sides_that_leave_the_photo) {
     CHECK(std::hypot(p.quad.p[0].x - 12, p.quad.p[0].y - 20) < 1.5);
 }
 
+TEST(a_side_is_followed_to_the_edge_of_the_photo) {
+    // The page goes on past the right edge, and the network gives up on it a little before that.
+    for (int gap = 6; gap <= 11; ++gap)
+        for (int tilt = 0; tilt <= 30; tilt += 3) {
+            const float drop = static_cast<float>(tilt), at_edge = 90 - drop * 86 / 110;
+            const aq::Quad q{{{10, 20}, {120, 20}, {120, 90 - drop}, {10, 90}}};
+            auto maps = ideal_maps(ring_of(q), q);
+            for (int y = 0; y < kMapHeight; ++y)
+                if (y > at_edge - gap) maps[y * kMapWidth + kMapWidth - 1] *= 0.6f;
+            const aq::PageOutline p = aq::page_from_maps(maps.data(), 1, kMapWidth, kMapHeight);
+            CHECK(p.found && p.cut == 2);
+            CHECK_MSG(std::hypot(p.quad.p[2].x - kMapWidth, p.quad.p[2].y - at_edge) < 2, "gap %d, tilt %d: corner at %.1f,%.1f, not at 96,%.1f", gap, tilt, p.quad.p[2].x, p.quad.p[2].y, at_edge);
+        }
+}
+
 TEST(turned_pages_that_run_out_of_the_photo_keep_their_corners) {
     // A sheet of A4 turned by 10 to 45 degrees, pushed over the photo's edge.
     int pages = 0;
@@ -175,6 +190,30 @@ TEST(turned_pages_that_run_out_of_the_photo_keep_their_corners) {
                 }
             }
     CHECK(pages > 60);
+}
+
+TEST(a_corner_far_outside_does_not_cost_the_sides_that_lead_there) {
+    // Both sides of the corner leave through the right edge, and meet up to 30 map pixels behind it.
+    for (int out = 14; out <= 30; out += 2) {
+        const aq::Quad q{{{30, 30}, {68, 14}, {96.0f + out, 72}, {58, 100}}};
+        const auto maps = ideal_maps(ring_of(q), q);
+        const aq::PageOutline p = aq::page_from_maps(maps.data(), 1, kMapWidth, kMapHeight);
+        CHECK(p.found);
+        CHECK_MSG(worst(p.quad, q) < 3, "corner %d outside: off by %.1f", out, worst(p.quad, q));
+    }
+}
+
+TEST(rounded_ends_at_the_edge_of_the_photo_are_not_a_bend) {
+    // A flat page whose bottom side leaves the photo at a small angle, as the network drew it:
+    // the side fades into the photo's edge.
+    const aq::Quad q{{{29.3f, 28.6f}, {88.6f, 43.0f}, {75.2f, 132.3f}, {7.5f, 122.8f}}};
+    const std::vector<aq::PointF> ring{q.p[0], q.p[1], {76.2f, 127.9f}, {43.6f, 127.9f}, {43.4f, 127.4f}, {41.6f, 127.2f}, {32.2f, 126.8f},
+                                       {30.4f, 125.9f}, {25.6f, 125.7f}, {23.6f, 124.9f}, {19.2f, 124.8f}, {16.7f, 123.9f}, {11.6f, 123.7f}, q.p[3]};
+    const auto maps = ideal_maps(ring, q);
+    const aq::PageOutline p = aq::page_from_maps(maps.data(), 1, kMapWidth, kMapHeight);
+    CHECK(p.found && p.cut == 4);
+    CHECK_MSG(worst(p.quad, q) < 3, "off by %.1f", worst(p.quad, q));
+    CHECK_MSG(p.bend < 0.006f, "bend %.4f", p.bend);
 }
 
 TEST(a_side_that_bulges_out_of_the_photo_stays_one_side) {

@@ -179,7 +179,7 @@ struct Sampler {
         const int64_t x1 = x + static_cast<int64_t>(dx) * (n - 1), y1 = y + static_cast<int64_t>(dy) * (n - 1);
         const int64_t lo = static_cast<int64_t>(1) << kFracBits;
         // One extra column on the right: the RGB loader reads 4 bytes per pixel.
-        const int64_t hx = static_cast<int64_t>(src.width - 4) << kFracBits, hy = static_cast<int64_t>(src.height - 3) << kFracBits;
+        const int64_t hx = (src.width - 4) * lo, hy = (src.height - 3) * lo;
         const bool inside = std::min<int64_t>(x, x1) >= lo && std::max<int64_t>(x, x1) < hx && std::min<int64_t>(y, y1) >= lo && std::max<int64_t>(y, y1) < hy;
         if (inside) {
             for (int i = 0; i < n; ++i, x += dx, y += dy, d += out_ch)

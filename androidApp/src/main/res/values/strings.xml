@@ -78,6 +78,8 @@
     <string name="camera_hint_found">Hold steady…</string>
     <string name="camera_hint_manual">Page found. Tap the shutter.</string>
     <string name="camera_hint_next">Got it. Next page.</string>
+    <string name="camera_hint_partly">Fit the whole page in the picture</string>
+    <string name="camera_hint_closer">Move closer</string>
     <string name="torch">Light</string>
     <string name="camera_hint_searching">Looking for a page…</string>
     <string name="action_capture">Capture</string>

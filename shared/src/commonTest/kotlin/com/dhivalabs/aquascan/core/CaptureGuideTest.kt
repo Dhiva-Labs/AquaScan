@@ -160,6 +160,37 @@ class CaptureGuideTest {
     }
 
     @Test
+    fun aPageThatWasFoundOnlyAfterItsPhotoIsNotTakenAgain() {
+        run(500) { null }
+        guide.captureStarted()  // by hand
+        run(400) { null }
+        guide.captureFinished(true)
+        run(600) { null }
+        assertNull(run(5000) { page() }, "the page of that photo")
+        assertEquals(Status.CAPTURED, guide.status)
+        assertNotNull(run(2500) { page(id = 2) }, "the next page")
+        // Nothing was found for a while: this is a new page.
+        run(2500) { null }
+        guide.captureStarted()
+        guide.captureFinished(true)
+        run(2500) { null }
+        assertNotNull(run(1500) { page(id = 3) })
+    }
+
+    @Test
+    fun aPageThatSlidesOutOfThePictureIsNotTakenAgain() {
+        for (speed in listOf(0.3f, 0.6f, 1.2f, 2.5f)) for (id in 1..3) {
+            assertNotNull(run(2000) { page(id = id) }, "page $id")
+            // Once part of it is outside, only the rest is found, and that looks like another page.
+            val out = run((900 / speed).toLong()) { t ->
+                val dx = -speed * t
+                if (dx > -180) page(dx = dx, id = id) else if (dx > -650) page(dx = dx, id = 100 + id, cut = 8) else null
+            }
+            assertNull(out, "page $id, sliding away at $speed pixels a millisecond")
+        }
+    }
+
+    @Test
     fun aHandOverTheCapturedPageDoesNotCaptureItAgain() {
         assertNotNull(run(1500) { page() })
         assertNull(run(600) { page().copy(look = covered(1)) })
