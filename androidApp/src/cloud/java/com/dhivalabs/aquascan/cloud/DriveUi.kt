@@ -32,6 +32,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
@@ -70,6 +71,11 @@ private fun DriveDialog(sync: DriveSync, close: () -> Unit) {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (!connected) {
                     Text(stringResource(R.string.drive_intro))
+                    val waiting = states.values.count { it != UploadState.Uploaded }
+                    if (waiting > 0) {
+                        Text(pluralStringResource(R.plurals.drive_waiting_for_sign_in, waiting, waiting))
+                        TextButton(onClick = sync::cancelWaiting) { Text(stringResource(R.string.drive_cancel_waiting)) }
+                    }
                     AutoUpload(auto, sync::setAutoUpload)
                     if (signingIn) {
                         Text(stringResource(R.string.drive_waiting))

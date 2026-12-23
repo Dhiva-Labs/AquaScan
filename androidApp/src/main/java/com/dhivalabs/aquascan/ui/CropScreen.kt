@@ -205,6 +205,8 @@ private fun CornerEditor(bmp: Bitmap, turns: Int, sheet: Sheet, onChange: (Sheet
         val h = constraints.maxHeight.toFloat()
         val s = min(w / bmp.width, h / bmp.height)
         val shown = Size(bmp.width * s, bmp.height * s)
+        // A very small window has no room for the photo, and nothing that could be dragged.
+        if (shown.minDimension < 1f) return@BoxWithConstraints
         val origin = Offset((w - shown.width) / 2, (h - shown.height) / 2)
         fun onScreen(p: Point) = p.turned(turns).let { Offset(origin.x + it.x * shown.width, origin.y + it.y * shown.height) }
         // A corner outside the photo, where the page is cut off, is held at the photo's edge, and moves from there.

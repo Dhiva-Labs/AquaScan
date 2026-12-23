@@ -9,6 +9,11 @@
     <string name="drive_action">Drive</string>
     <string name="drive_title">Google Drive</string>
     <string name="drive_intro">Upload your PDFs to a folder named AquaScan in your own Google Drive. AquaScan can see only the files it uploads, and they go straight from this phone to Google. Documents you already have are not uploaded unless you ask for it. Nothing is ever deleted in your Drive.</string>
+    <plurals name="drive_waiting_for_sign_in">
+        <item quantity="one">%1$d document is waiting for you to connect. After a lost connection, only the same account gets it.</item>
+        <item quantity="other">%1$d documents are waiting for you to connect. After a lost connection, only the same account gets them.</item>
+    </plurals>
+    <string name="drive_cancel_waiting">Don\'t upload them</string>
     <string name="drive_waiting">Waiting for you to finish signing in to Google in the browser…</string>
     <string name="drive_connect">Connect</string>
     <string name="drive_disconnect">Disconnect</string>
@@ -32,4 +37,5 @@
     <string name="drive_state_failed">Upload failed</string>
     <string name="drive_state_failed_why">Upload failed: %1$s</string>
     <string name="drive_upload">Upload to Drive</string>
+    <string name="drive_cancel_upload">Cancel upload</string>
 </resources>

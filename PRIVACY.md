@@ -50,7 +50,10 @@ any other file in your Drive.
 
 - The PDFs you upload, and, while *Upload new PDFs automatically* is on, those you save after
   connecting. You can switch this off before you connect. Documents that were on the phone before
-  are uploaded only when you ask for it.
+  are uploaded only when you ask for it. If the connection ends without *Disconnect*, for instance
+  because you remove AquaScan in your Google account, what you save after that waits, and is uploaded
+  when you connect the same account again. The Drive settings say how many documents wait, and let
+  you keep them on the phone.
 - The copies it creates in a folder named AquaScan in your Drive, with their names, sizes and
   checksums, which it uses to confirm an upload is complete.
 - The number Google uses for your Drive account, to notice when you connect a different one. It

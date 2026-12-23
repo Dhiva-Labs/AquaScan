@@ -156,6 +156,126 @@ class DriveTest {
     // Accounts ---------------------------------------------------------------------
 
     @Test
+    fun whatWaitsCanStayOnThePhone() {
+        var sync = start()
+        val sent = document("Sent.pdf", bytes(500))
+        val mistake = document("Mistake.pdf", bytes(600))
+        sync.signIn()
+        sync.upload(sent)
+        until("upload") { sync.state(sent) == UploadState.Uploaded }
+        until("written") { stored(sent.name).getString("state") == "Uploaded" }
+        google.intercept = { r -> if (r.path == "/token") Reply(400, """{"error":"invalid_grant"}""") else if (r.path.startsWith("/drive")) Reply(401) else null }
+        sync = start()
+        sync.upload(sent)
+        until("lost sign-in") { !sync.connected.value }
+        google.intercept = { null }
+
+        // One taken back by itself, and then all that is left.
+        val private = document("Private.pdf", bytes(700))
+        sync.documentSaved(private)
+        sync.upload(mistake)
+        until("waiting") { sync.state(private) == UploadState.Queued && sync.state(mistake) == UploadState.Queued }
+        sync.cancel(mistake)
+        until("cancelled") { sync.state(mistake) == null }
+        assertEquals(UploadState.Queued, sync.state(private))
+        sync.cancelWaiting()
+        until("nothing waits") { sync.state(private) == null && sync.state(sent) == UploadState.Uploaded }
+        until("written") { listOf(private, mistake).all { stored(it.name).getBoolean("cancelled") } }
+        sync = start()
+        sync.signIn()
+        sync.resumed()
+        never("uploaded after all") { google.namesOf("alice") != listOf("Sent.pdf") }
+        // Until the user asks for it again.
+        sync.upload(mistake)
+        until("upload") { sync.state(mistake) == UploadState.Uploaded }
+        assertEquals(listOf("Mistake.pdf", "Sent.pdf"), google.namesOf("alice").sorted())
+    }
+
+    @Test
+    fun whatWaitsCanStayOnThePhoneWhileTheSignInIsStored() {
+        val sync = start()
+        sync.signIn()
+        google.intercept = { r -> if (r.path == "/token") Reply(400, """{"error":"invalid_grant"}""") else if (r.path.startsWith("/drive") || r.path.startsWith("/upload")) Reply(401) else null }
+        val f = document("A.pdf", bytes(500))
+        sync.documentSaved(f)
+        until("lost sign-in") { !sync.connected.value && sync.state(f) == UploadState.Queued }
+        google.intercept = { null }
+        sealerTakes = 400
+        val asked = google.requests.count { it.path == "/drive/v3/about" }
+        sync.connect { url -> thread { browse(parameter(url, "redirect_uri") + "/?state=" + parameter(url, "state") + "&code=c") }; true }
+        until("sign-in") { google.requests.count { it.path == "/drive/v3/about" } > asked }
+        sync.cancelWaiting()
+        until("connected") { sync.connected.value && !sync.signingIn.value }
+        never("uploaded") { google.files.isNotEmpty() }
+        until("nothing waits") { sync.state(f) == null }
+    }
+
+    @Test
+    fun whatWasCancelledStaysCancelledInRecordsThatOpenAgain() {
+        val f = document("Private.pdf", bytes(500))
+        val sync = startWithALockedRecord(f)
+        sync.upload(f)
+        until("asked") { sync.state(f) != null }
+        sync.cancel(f)
+        until("cancelled") { sync.state(f) == null }
+        sync.unlock()
+        never("uploaded") { google.files.isNotEmpty() || sync.state(f) != null }
+    }
+
+    @Test
+    fun allThatWaitsStaysOnThePhoneInRecordsThatOpenAgainToo() {
+        val f = document("Private.pdf", bytes(500))
+        val sync = startWithALockedRecord(f)
+        sync.cancelWaiting()
+        sync.unlock()
+        never("uploaded") { google.files.isNotEmpty() || sync.state(f) != null }
+    }
+
+    @Test
+    fun askingAgainAfterACancelSendsNoSecondCopy() {
+        val sync = start()
+        sync.signIn()
+        pause = 60_000
+        val lost = AtomicBoolean()
+        google.loseAnswer = { r -> r.method == "PUT" && lost.compareAndSet(false, true) }
+        val f = document("A.pdf", bytes(5000))
+        sync.upload(f)
+        until("failure") { sync.state(f) == UploadState.Failed }
+        sync.cancel(f)
+        until("cancelled") { sync.state(f) == null }
+        assertEquals(listOf("A.pdf"), google.namesOf("alice"))
+        sync.upload(f)
+        until("upload") { sync.state(f) == UploadState.Uploaded }
+        assertEquals(listOf("A.pdf"), google.namesOf("alice"))
+    }
+
+    @Test
+    fun aRunningUploadCanBeCancelled() {
+        val sync = start()
+        sync.signIn()
+        val f = document("A.pdf", bytes(500))
+        val go = hold { it.path.startsWith("/upload") }
+        sync.upload(f)
+        until("a request") { held > 0 }
+        sync.cancel(f)
+        until("cancelled") { sync.state(f) == null }
+        go()
+        never("back again") { sync.state(f) != null }
+        // One that is in Drive already is only not checked again.
+        val g = document("B.pdf", bytes(600))
+        sync.upload(g)
+        until("upload") { sync.state(g) == UploadState.Uploaded }
+        val on = hold { it.path.startsWith("/drive") }
+        sync.upload(g)
+        until("a request") { held > 0 }
+        sync.cancel(g)
+        until("still known") { sync.state(g) == UploadState.Uploaded }
+        on()
+        never("lost") { sync.state(g) != UploadState.Uploaded }
+        assertEquals(1, google.namesOf("alice").count { it == "B.pdf" })
+    }
+
+    @Test
     fun whatWasAskedForBeforeConnectingIsSent() {
         val sync = start()
         val f = document("A.pdf", bytes(500))
@@ -820,7 +940,6 @@ class DriveTest {
         blurry.delete()
         sync.forget(blurry)
         google.slowMs = 0
-        google.cutBodyAt = Int.MAX_VALUE
         val sharp = bytes(1_000)
         val again = document("Receipt.pdf", sharp)
         sync.documentSaved(again)

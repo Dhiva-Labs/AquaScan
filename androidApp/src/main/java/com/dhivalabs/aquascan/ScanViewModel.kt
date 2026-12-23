@@ -874,8 +874,7 @@ class ScanViewModel(app: Application, private val saved: SavedStateHandle) : And
     private suspend fun copyPhoto(uri: Uri, to: File): Boolean {
         val copy = copies.async {
             runCatching {
-                val input = getApplication<Application>().contentResolver.openInputStream(uri) ?: throw IOException("cannot open the photo")
-                input.use { src ->
+                PickedFile(getApplication(), uri, storage.vault).read { src ->
                     ensureActive()
                     storage.vault.output(to).use { out ->
                         val buffer = ByteArray(64 * 1024)

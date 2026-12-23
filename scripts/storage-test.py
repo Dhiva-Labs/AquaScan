@@ -177,7 +177,10 @@ def main() -> None:
     app(f"TZ=UTC touch -t {time.strftime('%Y%m%d%H%M.%S', time.gmtime(OLD_DATE))} files/documents/Old.pdf")
     app("cat > files/originals/left.jpg", data=b"\xff\xd8\xff left over")
     app("cat > files/scratch/half", data=b"%PDF half written")
-    app("cat > cache/CameraX123.tmp", data=b"\xff\xd8\xff left over")
+    app("mkdir -p cache/camera")
+    camera = ("cache/CameraX123.tmp", "cache/temp123tmp", "cache/camera/temp456tmp")
+    for f in camera:
+        app(f"cat > {f}", data=b"\xff\xd8\xff left over")
 
     adb("shell", f"am start -W -n {PKG}/.MainActivity")
     check("a PDF from before is encrypted", until(lambda: head("files/documents/Old.pdf") == b"AQV1", 30), head("files/documents/Old.pdf"))
@@ -186,7 +189,8 @@ def main() -> None:
     check("it is listed with its pages, so the PDF reader can open it", until(lambda: "2 pages" in screen(), 20))
     for folder in ("files/originals", "files/scratch"):
         check(f"leftovers in {folder} are gone", not files(folder), files(folder))
-    check("a leftover camera file is gone", "CameraX123.tmp" not in files("cache"))
+    left = app("find cache -type f").decode().split()
+    check("leftover camera files are gone", not set(camera) & set(left), left)
     keys = [f for f in files("files/vault") if f.endswith(".key")]
     check("there is one library key", len(keys) == 1, files("files/vault"))
 

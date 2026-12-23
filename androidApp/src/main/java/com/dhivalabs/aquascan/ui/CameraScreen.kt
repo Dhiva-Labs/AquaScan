@@ -13,7 +13,6 @@ import android.provider.Settings
 import android.util.Size
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
@@ -233,7 +232,7 @@ private fun CameraUnavailable(vm: ScanViewModel, message: String, action: String
             Ic(R.drawable.ic_camera, null, Modifier.size(48.dp), tint = MaterialTheme.colorScheme.primary)
             Text(message, style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center)
             Button(onClick = onAction, Modifier.heightIn(min = 48.dp)) { Text(action) }
-            TextButton(onClick = { pickImages.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) {
+            TextButton(onClick = { pickImages.openPhotos(vm) }) {
                 Text(stringResource(R.string.action_import))
             }
         }
@@ -372,6 +371,7 @@ private fun CameraContent(vm: ScanViewModel, live: Boolean) {
                 override fun onError(e: ImageCaptureException) {
                     runCatching { sealed.close() }
                     vm.storage.dropOriginal(file)
+                    vm.storage.clearCamera()
                     guide.captureFinished(false)
                     busy = false
                     autoPaused = true
@@ -594,7 +594,7 @@ private fun CameraContent(vm: ScanViewModel, live: Boolean) {
                 stringResource(R.string.camera_error), color = Color.White, textAlign = TextAlign.Center,
                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
             )
-            Button(onClick = { pickImages.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) {
+            Button(onClick = { pickImages.openPhotos(vm) }) {
                 Text(stringResource(R.string.action_import))
             }
         }

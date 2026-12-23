@@ -8,7 +8,6 @@ import android.text.format.DateUtils
 import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -138,7 +137,7 @@ fun LibraryScreen(vm: ScanViewModel) {
     }
     fun begin(start: Start) = when (start) {
         Start.SCAN -> vm.startScan()
-        Start.IMPORT -> pickImages.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+        Start.IMPORT -> pickImages.openPhotos(vm)
     }
 
     // Kept while the system's file picker is open, which can outlive this activity.
@@ -270,7 +269,7 @@ fun LibraryScreen(vm: ScanViewModel) {
                         val actions = DocActions(
                             open = { vm.withDocument(f) { doc -> openPdf(ctx, doc) { vm.say(it) } } },
                             share = { vm.withDocument(f) { sharePdf(ctx, it) } },
-                            save = { vm.withDocument(f) { saveTarget = it.name; saveToDevice.launch(it.name) } },
+                            save = { vm.withDocument(f) { saveTarget = it.name; saveToDevice.open(it.name, vm) } },
                             rename = { toRename = f.path },
                             delete = { toDelete = f.path },
                             cloud = vm.cloud,
@@ -699,11 +698,13 @@ private fun DocMenu(expanded: Boolean, dismiss: () -> Unit, a: DocActions) {
         item(R.drawable.ic_share, R.string.action_share, a.share)
         item(R.drawable.ic_edit, R.string.action_rename, a.rename)
         item(R.drawable.ic_download, R.string.action_save_to_device, a.save)
-        a.cloud?.let { c ->
+        // As they were when the menu opened: rows that move under the finger are easily mistaken.
+        val upload = a.cloud?.menu(a.file).orEmpty()
+        remember { upload }.forEach { (label, action) ->
             DropdownMenuItem(
-                text = { Text(c.uploadActionText()) },
+                text = { Text(label) },
                 leadingIcon = { Ic(R.drawable.ic_open, null) },
-                onClick = { dismiss(); c.upload(a.file) },
+                onClick = { dismiss(); action() },
             )
         }
         item(R.drawable.ic_delete, R.string.action_delete, a.delete)

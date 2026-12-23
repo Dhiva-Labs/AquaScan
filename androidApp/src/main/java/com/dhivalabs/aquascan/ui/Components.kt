@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package com.dhivalabs.aquascan.ui
 
+import android.content.ActivityNotFoundException
 import android.view.View
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
@@ -238,6 +242,23 @@ fun isShortWindow(): Boolean {
     val size = LocalWindowInfo.current.containerSize
     return with(LocalDensity.current) { size.height.toDp() < 480.dp && size.width.toDp() >= 560.dp }
 }
+
+/**
+ * Opens one of the system's own screens, like the one to pick a file. It can
+ * be missing, switched off by a clean-up tool for example.
+ */
+fun <I> ActivityResultLauncher<I>.open(input: I, vm: ScanViewModel) {
+    try {
+        launch(input)
+    } catch (_: ActivityNotFoundException) {
+        vm.say(R.string.no_file_picker)
+    } catch (_: IllegalStateException) {
+        // The screen that asked for it is gone.
+    }
+}
+
+fun ActivityResultLauncher<PickVisualMediaRequest>.openPhotos(vm: ScanViewModel) =
+    open(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly), vm)
 
 /** True when the user reads large text: controls stack instead of sharing a row. */
 @Composable

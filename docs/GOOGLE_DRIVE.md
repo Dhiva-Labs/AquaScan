@@ -41,9 +41,11 @@ It copies [CloudDrop](https://github.com/Dhiva-Labs/CloudDrop)'s approach:
   after connecting. Older documents are uploaded one by one with *Upload to Drive* or together
   with *Upload all documents now*. One that you asked for before connecting goes to the account you
   connect. When Google ends the access, new scans wait for the same account to come back; they are
-  not sent to a different one.
-- **Stopping:** switching auto-upload off, deleting a document and *Disconnect* count at once, also
-  while a request to Google hangs.
+  not sent to a different one. Before you connect, the dialog says how many documents wait, and
+  *Don't upload them* keeps them on the phone. Uploads also use mobile data.
+- **Stopping:** *Cancel upload* in a document's menu, switching auto-upload off, deleting a document
+  and *Disconnect* count at once, also while a request to Google hangs. When Google has all of a
+  document already, it stays in Drive.
 
 Files go straight from the phone to Google. Dhiva Labs runs no server for this.
 

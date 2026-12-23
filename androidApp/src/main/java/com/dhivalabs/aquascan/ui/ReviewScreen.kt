@@ -4,7 +4,6 @@ package com.dhivalabs.aquascan.ui
 import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -143,7 +142,7 @@ fun ReviewScreen(vm: ScanViewModel) {
     val pickImages = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { uris ->
         vm.importUris(uris)
     }
-    val import = { pickImages.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+    val import = { pickImages.openPhotos(vm) }
     val selecting = selected.isNotEmpty()
     val short = isShortWindow()
     val largeText = isLargeText()
