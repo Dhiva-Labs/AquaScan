@@ -17,6 +17,7 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.CameraState
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
@@ -27,9 +28,6 @@ import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
-import androidx.camera.view.TransformExperimental
-import androidx.camera.view.transform.CoordinateTransform
-import androidx.camera.view.transform.ImageProxyTransformFactory
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -48,6 +46,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -120,6 +119,7 @@ import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.keepScreenOn
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
@@ -148,10 +148,11 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.dhivalabs.aquascan.R
 import com.dhivalabs.aquascan.ScanViewModel
+import com.dhivalabs.aquascan.core.CaptureGuide
+import com.dhivalabs.aquascan.core.Detection
 import java.io.IOException
 import java.util.concurrent.Executors
 import kotlin.math.PI
-import kotlin.math.hypot
 import kotlin.math.sin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -159,10 +160,6 @@ import kotlinx.coroutines.launch
 private val TOP_BAR = 64.dp
 private val HINT_HEIGHT = 48.dp
 private val DOCK_HEIGHT = 124.dp
-
-private const val MISSED_FRAMES = 6        // keep showing the outline through brief detection gaps
-private const val SAME_PAGE_MS = 2000L     // an outline that appears this soon after a photo is still that page
-private const val SMOOTHING = 0.45f        // share of each new detection mixed into the shown outline
 
 /** [live] is false while the screen is being left: nothing is captured any more. */
 @Composable
@@ -243,7 +240,6 @@ private fun CameraUnavailable(vm: ScanViewModel, message: String, action: String
     }
 }
 
-@androidx.annotation.OptIn(TransformExperimental::class)
 @Composable
 private fun CameraContent(vm: ScanViewModel, live: Boolean) {
     var attempt by remember { mutableIntStateOf(0) }
@@ -276,17 +272,12 @@ private fun CameraContent(vm: ScanViewModel, live: Boolean) {
     }
     val isLive by rememberUpdatedState(live)
 
-    // The outline shown on screen, in preview pixels: smoothed across frames
-    // so it glides instead of jittering, and kept through short detection gaps.
+    // Decides what to show and when to take the photo; what it says after each
+    // frame is kept here, in preview pixels, for the screen to draw.
+    val guide = remember { CaptureGuide(vm.settings.captureSpeed.holdMs) }
     var outline by remember { mutableStateOf<FloatArray?>(null) }
-    var missed by remember { mutableIntStateOf(0) }
-    var steadySince by remember { mutableLongStateOf(0L) }
     var progress by remember { mutableFloatStateOf(0f) }
-    // Auto capture fires once per page: after a capture it waits until the
-    // page is taken away or moved before arming again, like turning a page.
-    var armed by remember { mutableStateOf(true) }
-    var lastCaptured by remember { mutableStateOf<FloatArray?>(null) }
-    var lastShotAt by remember { mutableLongStateOf(0L) }
+    var guideStatus by remember { mutableStateOf(CaptureGuide.Status.SEARCHING) }
     // After a failed photo only the shutter takes the next one, or Auto would fail again and again.
     var autoPaused by remember { mutableStateOf(false) }
     val auto = vm.settings.autoCapture
@@ -325,6 +316,9 @@ private fun CameraContent(vm: ScanViewModel, live: Boolean) {
     var flyFrom by remember { mutableStateOf<FloatArray?>(null) }
     var stackRect by remember { mutableStateOf(Rect.Zero) }
     val stackBump = remember { Animatable(1f) }
+    // A ring where the person tapped to focus.
+    val tapRing = remember { Animatable(1f) }
+    var tapAt by remember { mutableStateOf(Offset.Zero) }
 
     fun takePhoto() {
         if (busy || leaving != null || camera == null || away || !isLive) return
@@ -332,34 +326,37 @@ private fun CameraContent(vm: ScanViewModel, live: Boolean) {
         // CameraX writes on a thread of its own, so nothing here waits for the disk or the key.
         val sealed = vm.storage.vault.outputLater(file)
         busy = true
-        armed = false
         autoPaused = false
-        lastCaptured = outline
-        lastShotAt = SystemClock.uptimeMillis()
+        guide.captureStarted()
+        guideStatus = guide.status
         // Turned while the camera was open: the photo is upright the way the phone is held now.
         previewView.display?.let { capture.targetRotation = it.rotation }
-        flyFrom = outline?.fromTopLeft() ?: run {
+        flyFrom = outline?.let(::cornersOf)?.fromTopLeft() ?: run {
             // Manual shot with no page found: fly the whole frame.
             val w = previewView.width.toFloat()
             val h = previewView.height.toFloat()
             floatArrayOf(w * 0.1f, h * 0.15f, w * 0.9f, h * 0.15f, w * 0.9f, h * 0.8f, w * 0.1f, h * 0.8f)
         }
         progress = 0f
-        scope.launch {
-            flash.snapTo(0.45f)
-            flash.animateTo(0f, tween(160, delayMillis = Motion.CaptureFlashMs, easing = Motion.EmphasizedDecelerate))
-        }
-        scope.launch {
-            fly.snapTo(0f)
-            fly.animateTo(1f, tween(Motion.CaptureFlightMs, easing = FastOutSlowInEasing))
-            stackBump.snapTo(1.16f)
-            stackBump.animateTo(1f, Motion.stackBump())
-        }
-        if (vm.settings.haptics) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
         capture.takePicture(
             ImageCapture.OutputFileOptions.Builder(sealed).build(),
             ContextCompat.getMainExecutor(ctx),
             object : ImageCapture.OnImageSavedCallback {
+                // The moment of exposure: only now may the phone move again.
+                override fun onCaptureStarted() {
+                    scope.launch {
+                        flash.snapTo(0.45f)
+                        flash.animateTo(0f, tween(160, delayMillis = Motion.CaptureFlashMs, easing = Motion.EmphasizedDecelerate))
+                    }
+                    scope.launch {
+                        fly.snapTo(0f)
+                        fly.animateTo(1f, tween(Motion.CaptureFlightMs, easing = FastOutSlowInEasing))
+                        stackBump.snapTo(1.16f)
+                        stackBump.animateTo(1f, Motion.stackBump())
+                    }
+                    if (vm.settings.haptics) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                }
+
                 override fun onImageSaved(output: ImageCapture.OutputFileResults) {
                     // The photo is complete on disk only after this.
                     try {
@@ -368,14 +365,15 @@ private fun CameraContent(vm: ScanViewModel, live: Boolean) {
                         return onError(ImageCaptureException(ImageCapture.ERROR_FILE_IO, "cannot store the photo", e))
                     }
                     vm.addOriginal(file)
+                    guide.captureFinished(true)
                     busy = false
                 }
 
                 override fun onError(e: ImageCaptureException) {
                     runCatching { sealed.close() }
                     vm.storage.dropOriginal(file)
+                    guide.captureFinished(false)
                     busy = false
-                    armed = true
                     autoPaused = true
                     vm.sayCaptureFailed()
                 }
@@ -388,45 +386,39 @@ private fun CameraContent(vm: ScanViewModel, live: Boolean) {
         if (away) {
             outline = null
             progress = 0f
+            guideStatus = CaptureGuide.Status.SEARCHING
         }
     }
 
-    fun onFrame(pts: FloatArray?) {
-        val diag = hypot(previewView.width.toFloat(), previewView.height.toFloat()).coerceAtLeast(1f)
-        val now = SystemClock.uptimeMillis()
-        if (pts == null) {
-            missed++
-            if (missed > MISSED_FRAMES) {
-                outline = null
-                progress = 0f
-                autoPaused = false
-                // Page gone: the next one may be captured.
-                if (lastCaptured != null || now - lastShotAt > SAME_PAGE_MS) armed = true
-            }
-            return
+    var focusRun by remember { mutableIntStateOf(0) }
+
+    // Sets focus (and exposure) for one spot of the preview; the camera goes back to its own choice after five seconds.
+    fun focusOn(x: Float, y: Float, what: Int): Boolean {
+        val c = camera ?: return false
+        val action = FocusMeteringAction.Builder(previewView.meteringPointFactory.createPoint(x, y), what).build()
+        if (!c.cameraInfo.isFocusMeteringSupported(action)) return false
+        guide.focusStarted(SystemClock.uptimeMillis())
+        val run = ++focusRun
+        // A newer request ends the one before it: only the newest says when the lens has settled.
+        c.cameraControl.startFocusAndMetering(action).addListener({ if (run == focusRun) guide.focusFinished() }, ContextCompat.getMainExecutor(ctx))
+        return true
+    }
+
+    fun onFrame(now: Long, found: Detection?) {
+        // Read from the settings each time: this runs for as long as the camera does, and they can be changed meanwhile.
+        guide.auto = vm.settings.autoCapture && !autoPaused && isLive
+        guide.holdMs = vm.settings.captureSpeed.holdMs
+        val fire = guide.onFrame(now, found, previewView.width.toFloat(), previewView.height.toFloat())
+        outline = guide.outline
+        progress = guide.progress
+        guideStatus = guide.status
+        if (outline != null) lastActive = now else autoPaused = false
+        if (guide.wantsFocus) {
+            val c = cornersOf(guide.outline ?: return)
+            // Focus only: exposure set for white paper would turn it grey.
+            focusOn((c[0] + c[2] + c[4] + c[6]) / 4, (c[1] + c[3] + c[5] + c[7]) / 4, FocusMeteringAction.FLAG_AF)
         }
-        missed = 0
-        lastActive = now
-        val prev = outline
-        val jump = prev?.let { maxDelta(it, pts) } ?: Float.MAX_VALUE
-        outline = if (prev == null || jump > 0.12f * diag) pts else FloatArray(8) { prev[it] + (pts[it] - prev[it]) * SMOOTHING }
-        if (jump > 0.02f * diag) steadySince = now
-        if (!armed) {
-            val ref = lastCaptured
-            when {
-                ref != null -> if (maxDelta(ref, pts) > 0.10f * diag) armed = true
-                // The photo was taken before the page was found: right after it, this is still the same page.
-                now - lastShotAt < SAME_PAGE_MS -> lastCaptured = pts
-                else -> armed = true
-            }
-        }
-        // Read from the settings each time: this runs for as long as the camera does, and Auto can be switched meanwhile.
-        progress = if (vm.settings.autoCapture && armed && !autoPaused && !busy && isLive) {
-            ((now - steadySince).toFloat() / vm.settings.captureSpeed.holdMs).coerceIn(0f, 1f)
-        } else {
-            0f
-        }
-        if (progress >= 1f) takePhoto()
+        if (fire) takePhoto()
     }
 
     DisposableEffect(owner, attempt) {
@@ -453,24 +445,7 @@ private fun CameraContent(vm: ScanViewModel, live: Boolean) {
                     ).build(),
                 )
                 .build()
-            analysis.setAnalyzer(executor) { proxy ->
-                val plane = proxy.planes[0]
-                // Too close to the paper, the outline is only the edge of the picture; an unsure one would not be cut out.
-                val det = runCatching {
-                    vm.engine.detect(plane.buffer, proxy.width, proxy.height, 4, plane.rowStride)
-                }.getOrNull()?.takeIf { Integer.bitCount(it.cut) <= 2 && it.toCrop(proxy.width, proxy.height) != null }
-                // The outline is in the coordinates of the frame as it comes from the camera, not turned upright.
-                val source = ImageProxyTransformFactory().getOutputTransform(proxy)
-                proxy.close()
-                previewView.post {
-                    val target = previewView.outputTransform
-                    if (det == null || target == null) onFrame(null) else {
-                        val pts = det.quad.toArray()
-                        CoordinateTransform(source, target).mapPoints(pts)
-                        onFrame(pts)
-                    }
-                }
-            }
+            analysis.setAnalyzer(executor, PageAnalyzer(ctx, vm.engine, previewView) { now, found -> if (!gone) onFrame(now, found) })
             try {
                 p.unbindAll()
                 camera = p.bindToLifecycle(owner, CameraSelector.DEFAULT_BACK_CAMERA, preview, capture, analysis)
@@ -522,11 +497,12 @@ private fun CameraContent(vm: ScanViewModel, live: Boolean) {
     // the overlay without recomposing the screen.
     val hint by remember {
         derivedStateOf {
-            when {
-                outline == null -> R.string.camera_hint_searching
-                !armed -> R.string.camera_hint_next
-                vm.settings.autoCapture && !autoPaused -> R.string.camera_hint_found
-                else -> R.string.camera_hint_manual
+            when (guideStatus) {
+                CaptureGuide.Status.SEARCHING -> R.string.camera_hint_searching
+                CaptureGuide.Status.PARTLY_VISIBLE -> R.string.camera_hint_partly
+                CaptureGuide.Status.TOO_FAR -> R.string.camera_hint_closer
+                CaptureGuide.Status.CAPTURED -> R.string.camera_hint_next
+                CaptureGuide.Status.FOUND -> if (vm.settings.autoCapture && !autoPaused) R.string.camera_hint_found else R.string.camera_hint_manual
             }
         }
     }
@@ -554,17 +530,26 @@ private fun CameraContent(vm: ScanViewModel, live: Boolean) {
         val pictureTop = if (short) (maxHeight - pictureH) / 2 else free.coerceIn(0.dp, if (hintOutside) topBar + HINT_HEIGHT else topBar)
         Box(
             Modifier.offset(x = (maxWidth - dock - pictureW) / 2, y = pictureTop).size(pictureW, pictureH)
-                .onGloballyPositioned { pictureAt = it.positionInRoot() }.clipToBounds(),
+                .onGloballyPositioned { pictureAt = it.positionInRoot() }.clipToBounds()
+                .pointerInput(Unit) {
+                    detectTapGestures { at ->
+                        if (focusOn(at.x, at.y, FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE)) scope.launch {
+                            tapAt = at
+                            tapRing.snapTo(0f)
+                            tapRing.animateTo(1f, tween(700))
+                        }
+                    }
+                },
         ) {
             AndroidView({ previewView }, Modifier.fillMaxSize())
             Canvas(Modifier.fillMaxSize()) {
+                val ring = 1f - tapRing.value
+                if (ring > 0f) drawCircle(Color.White.copy(alpha = ring), (28 + 12 * ring).dp.toPx(), tapAt, style = Stroke(1.5.dp.toPx()))
                 val pts = outline ?: return@Canvas
                 val p = progress
                 val path = Path().apply {
                     moveTo(pts[0], pts[1])
-                    lineTo(pts[2], pts[3])
-                    lineTo(pts[4], pts[5])
-                    lineTo(pts[6], pts[7])
+                    for (i in 2 until pts.size step 2) lineTo(pts[i], pts[i + 1])
                     close()
                 }
                 // Aqua while looking, amber from 70% on: the shot is about to fire.
@@ -572,10 +557,7 @@ private fun CameraContent(vm: ScanViewModel, live: Boolean) {
                 drawPath(path, tint.copy(alpha = 0.10f))
                 // Hold-to-capture fills the page like water rising in a glass.
                 if (p > 0f) {
-                    val top = minOf(pts[1], pts[3], pts[5], pts[7])
-                    val bottom = maxOf(pts[1], pts[3], pts[5], pts[7])
-                    val left = minOf(pts[0], pts[2], pts[4], pts[6])
-                    val right = maxOf(pts[0], pts[2], pts[4], pts[6])
+                    val (left, top, right, bottom) = path.getBounds()
                     val level = bottom - (bottom - top) * p
                     val amp = 5.dp.toPx() * (1f - p)
                     val water = Path().apply {
@@ -594,8 +576,9 @@ private fun CameraContent(vm: ScanViewModel, live: Boolean) {
                     clipPath(path) { drawPath(water, tint.copy(alpha = 0.32f)) }
                 }
                 drawPath(path, tint, style = Stroke(width = 2.5f.dp.toPx(), join = StrokeJoin.Round))
+                val corners = cornersOf(pts)
                 for (i in 0 until 4) {
-                    val c = Offset(pts[2 * i], pts[2 * i + 1])
+                    val c = Offset(corners[2 * i], corners[2 * i + 1])
                     drawCircle(tint.copy(alpha = 0.2f), 9.dp.toPx(), c)
                     drawCircle(tint, 5.dp.toPx(), c)
                 }
@@ -873,8 +856,5 @@ private fun FloatArray.fromTopLeft(): FloatArray {
     return FloatArray(8) { this[(2 * first + it) % 8] }
 }
 
-private fun maxDelta(a: FloatArray, b: FloatArray): Float {
-    var m = 0f
-    for (i in a.indices step 2) m = maxOf(m, hypot(a[i] - b[i], a[i + 1] - b[i + 1]))
-    return m
-}
+/** x and y of the four corners of an outline from [CaptureGuide]. */
+private fun cornersOf(outline: FloatArray) = FloatArray(8) { outline[it / 2 * (outline.size / 4) + it % 2] }
