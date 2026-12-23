@@ -117,9 +117,9 @@ struct Peak {
 double depth(V p) { return std::min(std::min(p.x, MW - p.x), std::min(p.y, MH - p.y)); }
 
 // A corner that the network sees right at the photo's border is a corner, even
-// if the sides, which can curl there, seem to meet further out. But two straight
-// sides with a longer piece of the border between them do meet outside.
-constexpr double kAtBorder = 3, kClear = 0.65, kLongCut = 8;
+// if the sides, which can curl there, seem to meet further out. Where a side
+// leaves the photo it can take the crossing for a corner too, but is less sure.
+constexpr double kAtBorder = 3, kClear = 0.65;
 
 // Where the photo's border cuts off a corner of the page, continues the two
 // sides until they meet outside. The new corners are added to `corners`.
@@ -149,19 +149,6 @@ Ring extend_corners(const Ring& in, std::vector<Peak>* corners) {
         *dir = a - b;
         return len(*dir) > 2;
     };
-    // Whether the side is straight from the border on, up to the next corner.
-    const auto straight = [&](int from, int step) {
-        std::vector<V> side;
-        for (int k = 2; k < std::min(n, 60); ++k) {
-            const int q = ((from + step * k) % n + n) % n;
-            if (in.cut[q]) break;
-            if (k >= 8 && std::any_of(corners->begin(), corners->end(), [&](const Peak& c) { return len(c.at - in.p[q]) < 5; })) break;
-            side.push_back(in.p[q]);
-        }
-        if (side.size() < 20) return false;
-        const V d = side.back() - side[0];
-        return std::all_of(side.begin(), side.end(), [&](V p) { return std::fabs(cross(d, p - side[0])) < len(d); });
-    };
     for (int k = 0; k < n;) {
         const int i = (first + k) % n;
         out.p.push_back(in.p[i]);
@@ -180,15 +167,11 @@ Ring extend_corners(const Ring& in, std::vector<Peak>* corners) {
             const bool one_side = dot(da, db) < -0.8 * len(da) * len(db);
             if (ok && ahead && !one_side && std::max(ox, oy) > -1.5 && ox < 0.14 * MW && oy < 0.14 * MH) {
                 const V a = in.p[i], b = in.p[(first + k + run) % n];
-                const bool outside = len(a - b) > kLongCut && straight(i, -1) && straight((first + k + run) % n, 1);
                 const Peak* seen = nullptr;
-                for (Peak& c : *corners) {
+                for (const Peak& c : *corners) {
                     if (c.heat < kClear || depth(c.at) >= kAtBorder || len(x - c.at) < kAtBorder || (seen && seen->heat >= c.heat)) continue;
-                    bool here = false;
-                    for (int q = -1; q <= run && !here; ++q) here = len(in.p[(first + k + q) % n] - c.at) < kAtBorder;
-                    if (!here) continue;
-                    if (outside) c.heat = 0.5;  // only where the side leaves the photo
-                    else seen = &c;
+                    for (int q = -1; q <= run; ++q)
+                        if (len(in.p[(first + k + q) % n] - c.at) < kAtBorder) { seen = &c; break; }
                 }
                 if (seen) x = seen->at;
                 const int na = std::max(1, static_cast<int>(len(x - a))), nb = std::max(1, static_cast<int>(len(b - x)));

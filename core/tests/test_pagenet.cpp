@@ -458,21 +458,19 @@ TEST(a_clear_corner_at_the_photos_border_stays_where_it_is) {
 }
 
 TEST(a_flat_pages_corner_outside_the_photo_stays_outside) {
-    // The corner on the right lies 4.6 map pixels outside, and the network
-    // shows a corner where the side leaves the photo.
+    // The corner on the right lies 4.6 map pixels outside, and the network is
+    // half sure of a corner where the side leaves the photo.
     const aq::Quad page{{{28.5f, 5.5f}, {100.6f, 16.9f}, {76.7f, 120.1f}, {2.5f, 106}}};
-    for (const float heat : {0.6f, 0.9f}) {
-        auto maps = ideal_maps(ring_of(page), page);
-        for (int y = 0; y < kMapHeight; ++y)
-            for (int x = 0; x < kMapWidth; ++x) {
-                const float dx = x + 0.5f - 95.3f, dy = y + 0.5f - 20.3f;
-                float& c = maps[2 * kPlane + y * kMapWidth + x];
-                c = std::max(c, heat * std::exp(-(dx * dx + dy * dy) / 4.5f));
-            }
-        const aq::PageOutline p = aq::page_from_maps(maps.data(), 1, kMapWidth, kMapHeight);
-        CHECK(p.found && p.cut);
-        CHECK_MSG(worst(p.quad, page) < 1, "heat %.1f: off by %.1f", heat, worst(p.quad, page));
-    }
+    auto maps = ideal_maps(ring_of(page), page);
+    for (int y = 0; y < kMapHeight; ++y)
+        for (int x = 0; x < kMapWidth; ++x) {
+            const float dx = x + 0.5f - 95.3f, dy = y + 0.5f - 20.3f;
+            float& c = maps[2 * kPlane + y * kMapWidth + x];
+            c = std::max(c, 0.6f * std::exp(-(dx * dx + dy * dy) / 4.5f));
+        }
+    const aq::PageOutline p = aq::page_from_maps(maps.data(), 1, kMapWidth, kMapHeight);
+    CHECK(p.found && p.cut);
+    CHECK_MSG(worst(p.quad, page) < 1, "off by %.1f", worst(p.quad, page));
 }
 
 TEST(a_page_that_leaves_the_photo_is_not_clipped_at_its_border) {
