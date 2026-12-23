@@ -4,10 +4,12 @@ package com.dhivalabs.aquascan.cloud
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
@@ -15,6 +17,8 @@ import java.net.HttpRetryException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /** Where Google's servers are. Tests use their own. */
 internal class Google(
@@ -75,11 +79,22 @@ internal object Http {
         } catch (_: IOException) {
             throw NetworkException()
         }
+        val ended = AtomicBoolean()
+        // Android does not limit how long sending takes, and a dead connection can swallow it for a quarter of an hour.
+        val sendBy = AtomicLong(Long.MAX_VALUE)
+        fun sending(on: Boolean) = sendBy.set(if (on) System.nanoTime() / 1_000_000 + timeoutMs else Long.MAX_VALUE)
         val closer = launch(Dispatchers.IO, CoroutineStart.UNDISPATCHED) {
             try {
-                awaitCancellation()
+                while (System.nanoTime() / 1_000_000 < sendBy.get()) delay(minOf(1_000L, timeoutMs.toLong()))
             } finally {
-                c.disconnect()
+                // It does nothing before there is a connection, so once can be too early.
+                withContext(NonCancellable) {
+                    c.disconnect()
+                    while (!ended.get()) {
+                        delay(20)
+                        c.disconnect()
+                    }
+                }
             }
         }
         var readingDocument = false
@@ -103,6 +118,7 @@ internal object Http {
                             val n = bodyStream.first.read(buf, 0, minOf(buf.size.toLong(), left).toInt())
                             if (n < 0) throw IOException("the document ended early")
                             readingDocument = false
+                            sending(true)
                             out.write(buf, 0, n)
                             left -= n
                         }
@@ -111,7 +127,10 @@ internal object Http {
                 body != null -> {
                     c.doOutput = true
                     c.setFixedLengthStreamingMode(body.size)
-                    c.outputStream.use { it.write(body) }
+                    c.outputStream.use {
+                        sending(true)
+                        it.write(body)
+                    }
                 }
                 method == "PUT" || method == "POST" -> {
                     c.doOutput = true
@@ -119,6 +138,7 @@ internal object Http {
                     c.outputStream.close()
                 }
             }
+            sending(false)  // from here on readTimeout counts
             val code = c.responseCode
             val stream = if (code >= 400) c.errorStream else c.inputStream
             val text = stream?.use { read(it) }.orEmpty()
@@ -133,6 +153,7 @@ internal object Http {
             // A document that cannot be read is not a network problem.
             throw if (readingDocument) e else NetworkException()
         } finally {
+            ended.set(true)
             closer.cancel()
         }
     }

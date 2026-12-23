@@ -2,6 +2,7 @@
 package com.dhivalabs.aquascan.cloud
 
 import android.content.SharedPreferences
+import com.dhivalabs.aquascan.BuildConfig
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -25,10 +26,11 @@ internal class OAuthClient(val id: String, val secret: String)
 
 /** Encrypts text for the preferences. */
 internal interface TextSealer {
-    fun seal(plain: String): String
+    /** Each stored value needs a [key] name of its own: making it again may cost the key, and all that it sealed. */
+    fun seal(key: String, plain: String): String
 
     /** Null when it can never be opened again; a [TransientException] when it may open later. */
-    fun open(sealed: String): String?
+    fun open(key: String, sealed: String): String?
 }
 
 /** The result of a sign-in, not in use until [DriveAuth.accept]. */
@@ -48,7 +50,11 @@ internal class DriveAuth(
 ) {
     companion object {
         const val SCOPE = "https://www.googleapis.com/auth/drive.file"
-        const val RETURN_URI = "com.dhivalabs.aquascan://drive-connected"
+
+        /** Opens this very app: the beta and the normal one can both be installed. */
+        const val RETURN_LINK = "${BuildConfig.APPLICATION_ID}://drive-connected"
+        private const val SIGN_IN_KEY = "token"
+        private const val CLIENT_KEY = "client"
         private const val SIGN_IN_TIMEOUT_MS = 5 * 60 * 1000L
 
         /** Google's codes are good for about 10 minutes. */
@@ -65,24 +71,33 @@ internal class DriveAuth(
     val clientId: String get() = prefs.getString("client_id", null)?.takeIf { it.isNotBlank() } ?: builtIn.id
     private val clientSecret: String
         get() = if (!usesOwnClient) builtIn.secret
-        else prefs.getString("client_secret_sealed", null)?.let { sealer.open(it) }.orEmpty()
+        else (
+            prefs.getString("own_secret", null)?.let { sealer.open(CLIENT_KEY, it) }
+                // Earlier versions sealed it with the key of the sign-in.
+                ?: prefs.getString("client_secret_sealed", null)?.let { sealer.open(SIGN_IN_KEY, it) }
+            ).orEmpty()
 
     val hasClient: Boolean get() = clientId.isNotBlank()
     val hasBuiltInClient: Boolean get() = builtIn.id.isNotBlank()
     val usesOwnClient: Boolean get() = !prefs.getString("client_id", null).isNullOrBlank()
 
-    /** An empty [secret] keeps the one stored for the same [id]. */
-    fun setOwnClient(id: String, secret: String) {
-        val same = id.trim() == prefs.getString("client_id", null)
-        val sealed = if (secret.isNotBlank()) sealer.seal(secret.trim()) else null
-        prefs.edit().apply {
-            putString("client_id", id.trim())
-            if (sealed != null || !same) putString("client_secret_sealed", sealed)
-        }.apply()
+    /**
+     * Encrypts the user's own client, which can take a moment; the result stores it.
+     * An empty [secret] keeps the one stored for the same [id].
+     */
+    fun ownClient(id: String, secret: String): () -> Unit {
+        val sealed = if (secret.isNotBlank()) sealer.seal(CLIENT_KEY, secret.trim()) else null
+        return {
+            val same = id.trim() == prefs.getString("client_id", null)
+            prefs.edit().apply {
+                putString("client_id", id.trim())
+                if (sealed != null || !same) putString("own_secret", sealed).remove("client_secret_sealed")
+            }.apply()
+        }
     }
 
     fun useBuiltInClient() {
-        prefs.edit().remove("client_id").remove("client_secret_sealed").apply()
+        prefs.edit().remove("client_id").remove("own_secret").remove("client_secret_sealed").apply()
     }
 
     // Tokens ------------------------------------------------------------------
@@ -100,7 +115,7 @@ internal class DriveAuth(
         // Earlier versions kept the user's own client secret as plain text.
         prefs.getString("client_secret", null)?.let { old ->
             runCatching {
-                prefs.edit().apply { if (old.isNotEmpty()) putString("client_secret_sealed", sealer.seal(old)) }.remove("client_secret").apply()
+                prefs.edit().apply { if (old.isNotEmpty()) putString("own_secret", sealer.seal(CLIENT_KEY, old)) }.remove("client_secret").apply()
             }
         }
     }
@@ -109,7 +124,7 @@ internal class DriveAuth(
 
     /** Starts using a sign-in. [ready] runs before that, but only once it is certain that it can be stored. */
     fun accept(t: Tokens, ready: () -> Unit = {}) = synchronized(state) {
-        val sealed = sealer.seal(t.refresh)
+        val sealed = sealer.seal(SIGN_IN_KEY, t.refresh)
         ready()
         generation++
         accessToken = t.access
@@ -125,7 +140,7 @@ internal class DriveAuth(
             prefs.getString("refresh_token", null) to generation
         }
         if (sealed == null) throw SignInNeededException("Not connected to Google Drive")
-        val refresh = sealer.open(sealed) ?: run {
+        val refresh = sealer.open(SIGN_IN_KEY, sealed) ?: run {
             forget(mine)
             throw SignInNeededException("Connect to Google Drive again")
         }
@@ -167,7 +182,7 @@ internal class DriveAuth(
         accessToken = null
         expiresAt = 0
         prefs.edit().remove("refresh_token").apply()
-        sealed?.let { runCatching { sealer.open(it) }.getOrNull() }
+        sealed?.let { runCatching { sealer.open(SIGN_IN_KEY, it) }.getOrNull() }
     }
 
     /** Ends the access at Google; false when Google did not confirm it. */
@@ -195,13 +210,19 @@ internal class DriveAuth(
         /** Waits for the browser to come back and swaps its code for tokens. Blocking until [cancel]. */
         suspend fun finish(): Tokens {
             val code = server.use { waitForCode(it, state, System.currentTimeMillis() + SIGN_IN_TIMEOUT_MS) }
+            return whenOnline { exchange(code) }
+        }
+
+        /**
+         * The browser is still in front, and Android 15 and later keep apps in the
+         * background off the network. [request] works once AquaScan is back.
+         */
+        suspend fun <T> whenOnline(request: suspend () -> T): T {
             val deadline = System.currentTimeMillis() + EXCHANGE_TIMEOUT_MS
             while (!cancelled) {
                 try {
-                    return exchange(code)
+                    return request()
                 } catch (e: NetworkException) {
-                    // The browser is still in front, and Android 15 and later keep apps
-                    // in the background off the network. It works once AquaScan is back.
                     if (System.currentTimeMillis() > deadline) throw e
                     delay(1_000)
                 }
@@ -303,7 +324,7 @@ internal class DriveAuth(
         runCatching {
             respond(
                 s, 200, if (ok) "Almost done" else "Not connected",
-                "<p>$text</p><p><a class=b href=\"$RETURN_URI\">Return to AquaScan</a></p>",
+                "<p>$text</p><p><a class=b href=\"$RETURN_LINK\">Return to AquaScan</a></p>",
             )
         }
         return if (ok) query - "error" else query - "code"

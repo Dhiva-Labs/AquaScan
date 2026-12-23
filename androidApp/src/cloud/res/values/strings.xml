@@ -16,7 +16,7 @@
     <string name="drive_auto_upload">Upload new PDFs automatically</string>
     <string name="drive_upload_all">Upload all documents now</string>
     <string name="drive_counts">%1$d uploaded · %2$d waiting · %3$d failed</string>
-    <string name="drive_where">Files go to My Drive › AquaScan. Disconnecting keeps them there.</string>
+    <string name="drive_where">Files go to My Drive › AquaScan. Disconnecting keeps them there. It also disconnects AquaScan on your other devices.</string>
     <string name="drive_no_browser">No browser found to sign in to Google.</string>
     <string name="drive_use_own_client">Use my own Google Cloud client</string>
     <string name="drive_no_client">This build has no Google sign-in client. Create an OAuth client of type \"Desktop app\" in Google Cloud Console with the Drive API enabled, and enter it here.</string>

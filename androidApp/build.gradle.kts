@@ -129,6 +129,14 @@ android {
     }
 }
 
+// Without its models an APK has no text recognition, and nothing in it says so.
+val ocrModels by tasks.registering {
+    // The script writes this file last.
+    val list = file("src/main/assets/ocr/MODELS.txt")
+    doLast { if (!list.exists()) throw GradleException("Text recognition models are missing: run scripts/fetch-ocr-models.py first (see README.md)") }
+}
+tasks.matching { Regex("pre\\w+(Beta|Release)Build").matches(it.name) }.configureEach { dependsOn(ocrModels) }
+
 kotlin {
     compilerOptions { jvmTarget.set(JvmTarget.JVM_17) }
 }

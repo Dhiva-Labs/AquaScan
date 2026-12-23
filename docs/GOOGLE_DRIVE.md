@@ -4,7 +4,7 @@ The Android app comes in two builds from the same code:
 
 | Build | Network | Where it ships |
 | --- | --- | --- |
-| `offline` | None. The merged manifest has no `INTERNET` permission (CI checks it). | F-Droid, and the default build |
+| `offline` | None. The app has no `INTERNET` permission (CI checks it in the finished APK). | F-Droid, and the default build |
 | `cloud` | `INTERNET`, used only for Google sign-in and Drive upload after you connect | Google Play, test APKs |
 
 Cloud code lives in `androidApp/src/cloud`; the offline build gets a stub
@@ -32,8 +32,11 @@ It copies [CloudDrop](https://github.com/Dhiva-Labs/CloudDrop)'s approach:
   connected, so "Uploaded to Drive" never speaks of a different file.
 - **Tokens:** the refresh token is encrypted with an AES-256-GCM key held in the Android
   Keystore. *Disconnect* deletes it from the phone first, then revokes it at Google, and says so
-  when Google could not be reached.
-- **Upload records** are encrypted like the documents, and nothing about uploads is logged.
+  when Google could not be reached. Google then ends the access of AquaScan on all your devices. A
+  sign-in that you cancel after approving it in the browser is only forgotten, so as not to do that;
+  AquaScan stays on the list at <https://myaccount.google.com/permissions> until you remove it.
+- **Upload records** are encrypted like the documents, and nothing about uploads is logged. If the
+  phone loses the key, new records start and the old ones are taken up again should they ever open.
 - **Auto-upload:** on by default (the switch is there before you connect). It covers only PDFs saved
   after connecting. Older documents are uploaded one by one with *Upload to Drive* or together
   with *Upload all documents now*. One that you asked for before connecting goes to the account you
@@ -89,6 +92,8 @@ a client (forks, source builds) ask the user for their own in the Drive dialog
 4. Download its JSON and run `./scripts/set-oauth-client.sh` on it.
 
 ## Build it
+
+First fetch the text recognition models, see the [README](../README.md#build-and-test).
 
 ```sh
 ./gradlew :androidApp:assembleCloudDebug     # with Drive upload

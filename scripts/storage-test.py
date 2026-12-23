@@ -213,21 +213,21 @@ def main() -> None:
     time.sleep(2)
     check("a shared document is the original, byte for byte", content(f"documents/{OLD_DATE * 1000}/Old.pdf") == old)
     if new:
-        pdf = content(f"documents/{saved("files/documents/" + new)}/" + new.replace(" ", "%20"))
+        pdf = content(f"documents/{saved('files/documents/' + new)}/" + new.replace(" ", "%20"))
         check("the new PDF is complete", pdf.startswith(b"%PDF-1.7") and pdf.rstrip().endswith(b"%%EOF"), pdf[:40])
         check("it does not carry its title", b"/Title" not in pdf)
     key = "vault/" + (keys[0] if keys else "x")
     for what, path in (
         ("a key", key),
-        ("a key as a document", f"documents/{saved("files/" + key) if keys else 0}/..%2F{key.replace('/', '%2F')}"),
+        ("a key as a document", f"documents/{saved('files/' + key) if keys else 0}/..%2F{key.replace('/', '%2F')}"),
         ("a document saved at another time", f"documents/{OLD_DATE * 1000 + 1}/Old.pdf"),
         ("a missing document", f"documents/{OLD_DATE * 1000}/missing.pdf"),
     ):
         check(f"{what} cannot be opened", content(path) == b"")
     check("no temporary file is left after sharing", not files("files/scratch"), files("files/scratch"))
 
-    log = adb("logcat", "-d").decode(errors="replace")
-    check("no crash", "FATAL EXCEPTION" not in log or PKG not in log.split("FATAL EXCEPTION", 1)[1][:400])
+    crashes = adb("logcat", "-b", "crash", "-d").decode(errors="replace")
+    check("no crash", PKG not in crashes, crashes[-3000:])
     if failures:
         sys.exit(f"{len(failures)} checks failed")
     print("Storage test passed")

@@ -104,12 +104,19 @@ class DriveSync internal constructor(
     /** The records on disk cannot be opened right now and must not be replaced. Only touched on [serial]. */
     private var unread = true
 
+    /** Uploads whose document was not found once. Only touched on [serial]. */
+    private val missed = HashSet<String>()
+
     /** How often in a row the records could not be written. Only touched on [serial]. */
     private var saveFailures = 0
 
     /** The sign-in the user is waiting for. Whoever takes it away under [signIn] decides how it ends. */
-    private var pending: DriveAuth.Pending? = null
+    private var attempt: Attempt? = null
     private val signIn = Any()
+
+    private class Attempt {
+        @Volatile var pending: DriveAuth.Pending? = null
+    }
 
     init {
         scope.launch(serial) { readRecords() }
@@ -134,7 +141,7 @@ class DriveSync internal constructor(
     }
 
     private fun queued(old: Entry?, modified: Long): Entry = when {
-        old == null || old.modified != modified -> newEntry(modified, auto = false)
+        old == null || !sameSave(old.modified, modified) -> newEntry(modified, auto = false)
         old.state == UploadState.Uploading -> old.copy(auto = false)
         // The Drive id and the session stay: a copy that is there already, or partly, is not sent again.
         else -> old.copy(state = UploadState.Queued, auto = false, error = null, retryAt = 0, attempts = 0)
@@ -159,6 +166,7 @@ class DriveSync internal constructor(
     }
 
     override fun renamed(from: File, to: File) = later {
+        entries.value[from.name]?.let { missed -= it.id }
         change { m -> m[from.name]?.let { m - from.name + (to.name to it) } ?: (m - to.name) }
     }
 
@@ -169,7 +177,7 @@ class DriveSync internal constructor(
     override fun statusText(file: File): String? {
         val all by entries.collectAsState()
         val on by connected.collectAsState()
-        val e = all[file.name]?.takeIf { it.modified == file.lastModified() }
+        val e = all[file.name]?.takeIf { sameSave(it.modified, file.lastModified()) }
         return uploadLabel(e?.state, e?.error, on)
     }
 
@@ -190,8 +198,9 @@ class DriveSync internal constructor(
     }
 
     /** Queues every document; those that are in Drive already are only checked. */
-    internal fun uploadAll() {
-        docs.listFiles { f -> f.isFile && f.name.endsWith(".pdf") }.orEmpty().forEach { upload(it) }
+    internal fun uploadAll() = later {
+        val all = docs.listFiles { f -> f.isFile && f.name.endsWith(".pdf") }.orEmpty().associate { it.name to it.lastModified() }
+        change { m -> m + all.mapValues { (name, modified) -> queued(m[name], modified) } }
     }
 
     /**
@@ -199,88 +208,81 @@ class DriveSync internal constructor(
      * secret) when they entered one. [openUrl] shows the consent page in a
      * browser and says whether it could.
      */
-    internal fun connect(own: Pair<String, String>? = null, openUrl: (String) -> Boolean) {
+    internal fun connect(own: Pair<String, String>? = null, openUrl: suspend (String) -> Boolean) {
         if (signingIn.value || signingOut.value || connected.value) return
-        lastError.value = null
-        val p = try {
-            own?.let { (id, secret) -> auth.setOwnClient(id, secret) }
-            auth.begin()
-        } catch (e: Exception) {
-            lastError.value = describe(e, "Cannot start the Google sign-in")
-            return
-        }
+        val a = Attempt()
         synchronized(signIn) {
-            pending = p
+            attempt = a
             signingIn.value = true
         }
+        lastError.value = null
         scope.launch {
             var mine = false
-            var tokens: Tokens? = null
+            // A sign-in that is not used is only forgotten. Ending it at Google would also end
+            // the access of the user's other devices.
             try {
-                val t = p.finish().also { tokens = it }
-                val account = api.account(t)
+                val store = own?.let { (id, secret) -> auth.ownClient(id, secret) }
+                if (!wanted(a) { store?.invoke() }) return@launch
+                val p = auth.begin()
+                a.pending = p
+                if (!wanted(a)) return@launch
+                if (!openUrl(p.url)) cancelSignIn()
+                val t = p.finish()
+                val account = p.whenOnline { api.account(t) }
                 // From here on "Cancel" comes too late.
-                mine = take(p)
+                mine = take(a)
                 if (mine) {
                     withContext(serial) {
-                        if (unread) readRecords()
+                        readRecords()
                         auth.accept(t) { adopt(account) }
                         signInLost = false
                         connected.value = true
                     }
                     wake.trySend(Unit)
-                } else {
-                    unused(t)
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 // One that was cancelled has no error to report.
-                mine = mine || take(p)
+                mine = mine || take(a)
                 if (mine) lastError.value = describe(e, "Google sign-in failed")
-                tokens?.let { unused(it, trying = mine) }
             } finally {
-                p.cancel()
+                a.pending?.cancel()
                 if (mine) signingIn.value = false
             }
         }
-        if (!openUrl(p.url)) cancelSignIn()
     }
 
     /** Records, the folder and open uploads belong to one Google account; [account] is the one from now on. On [serial]. */
     private fun adopt(account: String) {
         if (account.isNotEmpty() && account == prefs.getString("account", null)) return
-        // Records that do not open now must not come back later: they are the other account's.
         if (unread) unread = !stateFile.delete() && stateFile.exists()
         // What waits after a lost sign-in was meant for the other account. Otherwise the
         // user asked for it while none was connected, so it goes to this one.
-        val asked: (Entry) -> Boolean = { !signInLost && !it.auto && it.state != UploadState.Uploaded }
-        change { m ->
-            m.filterValues(asked).mapValues { (_, e) ->
-                e.copy(state = UploadState.Queued, session = null, driveId = null, error = null, retryAt = 0, attempts = 0, confirmed = 0)
-            }
-        }
+        val lost = signInLost
+        change { m -> if (lost) emptyMap() else asked(m) }
+        lockedFiles().forEach { if (lost || it.name.endsWith(ENDED) || !it.mark(ASKED)) it.delete() }
         prefs.edit().remove("folder_id").putString("account", account).apply()
     }
 
-    /** Google gave a sign-in that nobody will use. Ending it would also end a newer one, so not then. */
-    private suspend fun unused(t: Tokens, trying: Boolean = false) {
-        if (signingIn.value == trying && !connected.value) auth.revoke(t.refresh)
+    /** Whether the user still waits for this sign-in; if so, [then] runs before anyone can cancel it. */
+    private fun wanted(a: Attempt, then: () -> Unit = {}): Boolean = synchronized(signIn) {
+        (attempt === a).also { if (it) then() }
     }
 
     /** True for the one who ends this sign-in: its own result or "Cancel", whichever comes first. */
-    private fun take(p: DriveAuth.Pending): Boolean = synchronized(signIn) {
-        (pending === p).also { if (it) pending = null }
+    private fun take(a: Attempt): Boolean = synchronized(signIn) {
+        (attempt === a).also { if (it) attempt = null }
     }
 
     internal fun cancelSignIn() {
-        val p = synchronized(signIn) {
-            pending?.also {
-                pending = null
+        val a = synchronized(signIn) {
+            attempt?.also {
+                attempt = null
                 signingIn.value = false
             }
         }
-        p?.cancel()
+        a?.pending?.cancel()
     }
 
     internal fun disconnect() {
@@ -300,11 +302,8 @@ class DriveSync internal constructor(
                     // Uploaded files stay in Drive; local records of them stay too, also when
                     // they were about to be checked, so connecting the same account again
                     // does not upload twice.
-                    change { m ->
-                        m.filterValues { it.state == UploadState.Uploaded || it.driveId != null }.mapValues { (_, e) ->
-                            e.copy(state = UploadState.Uploaded, session = null, error = null, retryAt = 0, attempts = 0)
-                        }
-                    }
+                    change(::inDrive)
+                    lockedFiles().forEach { if (it.name.endsWith(ASKED) || !it.mark(ENDED)) it.delete() }
                 }
                 if (refresh == null || !auth.revoke(refresh)) {
                     lastError.value = "Disconnected on this phone, but Google could not be told. " +
@@ -315,6 +314,17 @@ class DriveSync internal constructor(
             }
         }
     }
+
+    private fun inDrive(m: Map<String, Entry>): Map<String, Entry> =
+        m.filterValues { it.state == UploadState.Uploaded || it.driveId != null }.mapValues { (_, e) ->
+            e.copy(state = UploadState.Uploaded, session = null, error = null, retryAt = 0, attempts = 0)
+        }
+
+    /** What the user picked and is not in Drive yet, without anything that belongs to an account. */
+    private fun asked(m: Map<String, Entry>): Map<String, Entry> =
+        m.filterValues { !it.auto && it.state != UploadState.Uploaded }.mapValues { (_, e) ->
+            e.copy(state = UploadState.Queued, session = null, driveId = null, error = null, retryAt = 0, attempts = 0, confirmed = 0)
+        }
 
     // The worker ----------------------------------------------------------------
 
@@ -332,8 +342,8 @@ class DriveSync internal constructor(
                 continue
             }
             val job = withContext(serial) {
-                // Gone meanwhile?
-                if (entry(next.id) == null) null
+                // Gone, disconnected or already checked meanwhile?
+                if (!connected.value || entry(next.id)?.state != next.state) null
                 else scope.launch(start = CoroutineStart.LAZY) { uploadOne(next.id) }.also { running = next.id to it }
             } ?: continue
             job.join()
@@ -380,20 +390,19 @@ class DriveSync internal constructor(
         } catch (e: SignInNeededException) {
             // Paused until the user connects again (no retry loop on a dead sign-in).
             signInEnded()
-            set(id) { it.copy(state = UploadState.Queued, session = null, error = null, retryAt = 0) }
+            set(id) { it.copy(state = UploadState.Queued, error = null, retryAt = 0) }
         } catch (e: Exception) {
             failed(id, e)
         }
     }
 
     /** The file was deleted or renamed; [forget] or [renamed] is on its way. */
-    private suspend fun missing(id: String) {
-        val e = entry(id) ?: return
-        withContext(serial) {
-            change { m ->
-                if (e.attempts < 2) m.mapValues { (_, x) -> if (x.id == id) x.copy(state = UploadState.Queued, attempts = e.attempts + 1, retryAt = System.currentTimeMillis() + 1_000) else x }
-                else m.filterValues { it.id != id }
-            }
+    private suspend fun missing(id: String) = withContext(serial) {
+        val again = missed.add(id)
+        if (!again) missed -= id
+        change { m ->
+            if (again) m.mapValues { (_, e) -> if (e.id == id) e.copy(state = UploadState.Queued, retryAt = System.currentTimeMillis() + 1_000) else e }
+            else m.filterValues { it.id != id }
         }
     }
 
@@ -484,19 +493,42 @@ class DriveSync internal constructor(
 
     private fun later(block: () -> Unit) {
         scope.launch(serial) {
-            if (unread) readRecords()
+            readRecords()
             block()
             wake.trySend(Unit)
         }
     }
 
+    /** Reads the stored records as soon as they open. On [serial]. */
     private fun readRecords() {
-        val stored = load() ?: return
-        unread = false
-        val new = entries.value
-        entries.value = stored + new
-        if (new.isNotEmpty()) save(entries.value)
+        if (unread) {
+            // Their key can be gone for a moment or, on some phones, for good. New records must not
+            // wait for that, so the old ones are put aside.
+            val stored = load(stateFile)
+                ?: if (stateFile.renameTo(File(stateFile.path + LOCKED + System.currentTimeMillis()))) emptyMap() else return
+            unread = false
+            val new = entries.value
+            entries.value = stored + new
+            if (new.isNotEmpty()) save(entries.value)
+        }
+        for (file in lockedFiles()) {
+            val old = load(file) ?: continue
+            // What the user did since then counts for these too.
+            val back = when {
+                file.name.endsWith(ENDED) -> inDrive(old)
+                file.name.endsWith(ASKED) -> asked(old)
+                else -> old
+            }.filterValues { autoUpload.value || !it.auto || it.state == UploadState.Uploaded }
+            change { m -> back.filter { (name, e) -> name !in m && sameSave(File(docs, name).lastModified(), e.modified) } + m }
+            if (saveFailures == 0) file.delete()
+        }
     }
+
+    /** Records that did not open when they were needed, the newest first. Their names say what happened since. */
+    private fun lockedFiles(): List<File> =
+        stateFile.parentFile?.listFiles { f -> f.name.startsWith(stateFile.name + LOCKED) }.orEmpty().sortedByDescending { it.name }
+
+    private fun File.mark(what: String): Boolean = name.endsWith(what) || renameTo(File(path + what))
 
     /**
      * Stops the running upload if it is this one, without waiting for it to
@@ -523,11 +555,11 @@ class DriveSync internal constructor(
         if (!unread) save(next)
     }
 
-    /** The records on disk, or null when they cannot be opened right now. */
-    private fun load(): Map<String, Entry>? {
-        if (!stateFile.exists()) return emptyMap()
+    /** The records in [file], or null when they cannot be opened right now. */
+    private fun load(file: File): Map<String, Entry>? {
+        if (!file.exists()) return emptyMap()
         val text = try {
-            vault.read(stateFile).toString(Charsets.UTF_8)
+            vault.read(file).toString(Charsets.UTF_8)
         } catch (_: DamagedFileException) {
             return emptyMap()
         } catch (_: IOException) {
@@ -596,6 +628,17 @@ class DriveSync internal constructor(
         }
     }
 }
+
+private const val LOCKED = ".locked-"
+
+/** Put aside before "Disconnect". */
+private const val ENDED = "-ended"
+
+/** Put aside while no account was connected, before another one was. */
+private const val ASKED = "-asked"
+
+/** Android 13 and older give the time of a file in whole seconds, newer ones do not: an update must not change what matches. */
+private fun sameSave(a: Long, b: Long) = a / 1000 == b / 1000
 
 private const val SIGN_IN_LOST = "Google Drive access has ended. Connect again to go on."
 

@@ -48,6 +48,9 @@ internal class FakeGoogle : AutoCloseable {
     /** Answers instead of the normal reply when it returns one. An IOException drops the connection. */
     @Volatile var intercept: (Request) -> Reply? = { null }
 
+    /** Drops the connection after the request took effect, instead of answering. */
+    @Volatile var loseAnswer: (Request) -> Boolean = { false }
+
     /** Runs before a request is answered, and does not hold up the others. */
     @Volatile var before: (Request) -> Unit = {}
 
@@ -86,8 +89,9 @@ internal class FakeGoogle : AutoCloseable {
         val length = headers["content-length"]?.toInt() ?: 0
         val body = ByteArrayOutputStream()
         val buf = ByteArray(64 * 1024)
-        while (body.size() < minOf(length, cutBodyAt)) {
-            val n = input.read(buf, 0, minOf(buf.size, minOf(length, cutBodyAt) - body.size()))
+        val end = minOf(length, cutBodyAt)
+        while (body.size() < end) {
+            val n = input.read(buf, 0, minOf(buf.size, end - body.size()))
             if (n < 0) break
             body.write(buf, 0, n)
             if (slowMs > 0) Thread.sleep(slowMs)
@@ -96,7 +100,7 @@ internal class FakeGoogle : AutoCloseable {
         requests += r
         before(r)
         val reply = synchronized(this) { intercept(r) ?: route(r) } ?: return
-        if (!r.complete) return
+        if (!r.complete || loseAnswer(r)) return
         val bytes = reply.body.toByteArray()
         val head = "HTTP/1.1 ${reply.code} X\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n" +
             reply.headers.entries.joinToString("") { "${it.key}: ${it.value}\r\n" } + "\r\n"

@@ -70,10 +70,8 @@ jobs:
           status=0
           for flavor in offline cloud; do
             for type in debug beta release; do
-              variant="$flavor${type^}"
               kind=release; [ "$type" = debug ] && kind=debug
-              manifest=$(find androidApp/build/intermediates -path "*/$variant/*" -name AndroidManifest.xml | grep /merged_manifest/ | head -1)
-              python3 scripts/check-apk.py "$flavor" "$kind" "$manifest" androidApp/build/outputs/apk/"$flavor/$type"/*.apk || status=1
+              python3 scripts/check-apk.py "$flavor" "$kind" androidApp/build/outputs/apk/"$flavor/$type"/*.apk || status=1
             done
           done
           exit $status
@@ -135,7 +133,7 @@ jobs:
           arch: x86_64
           target: google_apis
           disable-animations: true
-          script: python3 scripts/storage-test.py apk/*.apk && bash scripts/smoke-test.sh apk && bash scripts/smoke-test.sh apk-cloud && bash scripts/smoke-test.sh apk-beta com.dhivalabs.aquascan.beta && bash scripts/smoke-test.sh apk-cloud-beta com.dhivalabs.aquascan.beta
+          script: python3 scripts/storage-test.py apk/*.apk && python3 scripts/smoke-test.py apk*/*.apk
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:

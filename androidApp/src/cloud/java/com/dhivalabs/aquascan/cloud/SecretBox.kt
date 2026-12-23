@@ -9,31 +9,30 @@ import javax.crypto.AEADBadTagException
 /** Encrypts the Google sign-in, as text that fits in the app's preferences. */
 internal object SecretBox : TextSealer {
     private const val TRIES = 4
-    private const val KEY = "token"
     private const val BUSY = "This phone's secure storage does not respond"
     private val box = KeystoreBox("aquascan-cloud-")
 
-    override fun seal(plain: String): String {
+    override fun seal(key: String, plain: String): String {
         repeat(TRIES) { attempt ->
             try {
-                return wrap(plain)
+                return wrap(key, plain)
             } catch (_: Exception) {
                 if (attempt < TRIES - 1) Thread.sleep(50L shl attempt)
             }
         }
-        // Some phones keep a key that never works again. Only the sign-in depends
-        // on this one, and the user is just making a new one.
+        // Some phones keep a key that never works again. Only the value that is
+        // being replaced depends on this one.
         try {
-            box.delete(KEY)
-            return wrap(plain)
+            box.delete(key)
+            return wrap(key, plain)
         } catch (_: Exception) {
             throw TransientException(BUSY)
         }
     }
 
-    private fun wrap(plain: String) = Base64.getEncoder().encodeToString(box.wrap(KEY, plain.toByteArray()))
+    private fun wrap(key: String, plain: String) = Base64.getEncoder().encodeToString(box.wrap(key, plain.toByteArray()))
 
-    override fun open(sealed: String): String? {
+    override fun open(key: String, sealed: String): String? {
         val data = try {
             Base64.getDecoder().decode(sealed)
         } catch (_: IllegalArgumentException) {
@@ -42,7 +41,7 @@ internal object SecretBox : TextSealer {
         var gone = false
         repeat(TRIES) { attempt ->
             try {
-                return String(box.unwrap(KEY, data))
+                return String(box.unwrap(key, data))
             } catch (_: AEADBadTagException) {
                 return null  // sealed with another key
             } catch (e: Exception) {

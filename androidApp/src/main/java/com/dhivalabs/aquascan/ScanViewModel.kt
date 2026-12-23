@@ -10,6 +10,7 @@ import android.graphics.Color
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.provider.DocumentsContract
+import android.provider.OpenableColumns
 import android.util.Log
 import android.util.LruCache
 import androidx.compose.runtime.getValue
@@ -570,9 +571,15 @@ class ScanViewModel(app: Application, private val saved: SavedStateHandle) : And
         }
     }
 
-    /** Replaces what is at [uri]. When it fails half way, no broken file is left there. */
+    /**
+     * Replaces what is at [uri]. When it fails half way, a file made for this
+     * is deleted again; an older one is not, as its place may still hold it.
+     */
     private fun writeToUri(uri: Uri, content: InputStream) {
         val resolver = getApplication<Application>().contentResolver
+        val isNew = runCatching {
+            resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { it.moveToFirst() && !it.isNull(0) && it.getLong(0) == 0L }
+        }.getOrNull() == true
         // "wt" empties a file that is replaced; plain "w" may keep the end of
         // a longer old one. A few providers only know "w".
         val out = runCatching { resolver.openOutputStream(uri, "wt") }.getOrElse { resolver.openOutputStream(uri, "w") }
@@ -580,7 +587,7 @@ class ScanViewModel(app: Application, private val saved: SavedStateHandle) : And
         try {
             out.use { content.copyTo(it) }
         } catch (t: Throwable) {
-            runCatching { DocumentsContract.deleteDocument(resolver, uri) }
+            if (isNew) runCatching { DocumentsContract.deleteDocument(resolver, uri) }
             throw t
         }
     }

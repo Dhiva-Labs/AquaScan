@@ -22,11 +22,14 @@
         android:theme="@style/Theme.AquaScan"
         tools:targetApi="36">
 
-        <!-- Turning or resizing the window does not restart the screen: a photo being taken would be lost. -->
+        <!-- The empty affinity keeps other apps from putting a screen of their own
+             into AquaScan's task, which Android 10 and older allow.
+             Turning or resizing the window does not restart the screen: a photo being taken would be lost. -->
         <activity
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation"
             android:exported="true"
+            android:taskAffinity=""
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

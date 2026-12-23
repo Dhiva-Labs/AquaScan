@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -32,10 +33,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.dhivalabs.aquascan.R
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @Composable
 internal fun DriveTopBarAction(sync: DriveSync) {
@@ -111,12 +115,14 @@ private fun DriveDialog(sync: DriveSync, close: () -> Unit) {
                     onClick = {
                         val own = (clientId to clientSecret).takeIf { ownClient && clientId.isNotBlank() }
                         sync.connect(own) { url ->
-                            try {
-                                ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                                true
-                            } catch (_: ActivityNotFoundException) {
-                                Toast.makeText(ctx, R.string.drive_no_browser, Toast.LENGTH_LONG).show()
-                                false
+                            withContext(Dispatchers.Main) {
+                                try {
+                                    ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                    true
+                                } catch (_: ActivityNotFoundException) {
+                                    Toast.makeText(ctx, R.string.drive_no_browser, Toast.LENGTH_LONG).show()
+                                    false
+                                }
                             }
                         }
                     },
@@ -138,9 +144,13 @@ private fun DriveDialog(sync: DriveSync, close: () -> Unit) {
 
 @Composable
 private fun AutoUpload(on: Boolean, change: (Boolean) -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
+    // One control for screen readers: the text is the name of the switch.
+    Row(
+        Modifier.fillMaxWidth().toggleable(value = on, role = Role.Switch, onValueChange = change),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Text(stringResource(R.string.drive_auto_upload), Modifier.weight(1f))
-        Switch(checked = on, onCheckedChange = change)
+        Switch(checked = on, onCheckedChange = null)
     }
 }
 

@@ -27,8 +27,9 @@ AquaScan's private storage for a moment. It is deleted right away, or at the nex
 stops in between.
 
 Because the key stays on the phone, uninstalling AquaScan, clearing its data or resetting the
-phone deletes your documents for good, and AquaScan keeps itself out of phone backups. Save or
-share a copy of anything you want to keep.
+phone deletes your documents for good, and AquaScan keeps itself out of phone backups. In rare
+cases a phone loses the keys in its secure storage, for example after a failed system update; then
+nobody can open the documents either. Save or share a copy of anything you want to keep.
 
 A scan in progress is kept until you save or discard it, also when AquaScan is closed. Then its
 photos are deleted, including those of pages you removed.
@@ -79,8 +80,9 @@ advertising, and does not use it to develop, improve or train AI or machine-lear
 
 Choose *Disconnect* in AquaScan's Drive settings, or revoke access at any time at
 <https://myaccount.google.com/permissions>. *Disconnect* deletes the sign-in from the phone at once
-and asks Google to end it; if Google cannot be reached, AquaScan tells you. Disconnecting, deleting a document in AquaScan or
-uninstalling AquaScan never deletes anything from your Drive.
+and asks Google to end it, which ends it on all your devices; if Google cannot be reached, AquaScan
+tells you. Disconnecting, deleting a document in AquaScan or uninstalling AquaScan never deletes
+anything from your Drive.
 
 ### Limited Use
 
