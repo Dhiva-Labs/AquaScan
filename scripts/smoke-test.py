@@ -169,6 +169,9 @@ class Walk:
         # Both flavors share an id: nothing of the build before may be left to test by mistake.
         for package in ("com.dhivalabs.aquascan", "com.dhivalabs.aquascan.beta"):
             adb("uninstall", package, ok=False)
+        # The list of files opens where the build before saved its PDF, and there is no picture there.
+        for package in ("com.android.documentsui", "com.google.android.documentsui"):
+            adb("shell", f"pm clear {package}", ok=False)
         adb("logcat", "-b", "all", "-c", ok=False)
         adb("install", "-g", apk)
         adb("shell", f"am start -W -n {self.package}/com.dhivalabs.aquascan.MainActivity")
