@@ -232,7 +232,7 @@ def main() -> None:
     tap("Save PDF")
     check("the sheet opens", until(lambda: "Page size" in screen(), 30))
     time.sleep(2)
-    print("the keyboard opened by itself:", phone.close_keyboard())
+    check("the keyboard stays closed", not phone.close_keyboard())
     tap("Save PDF")  # the button of the sheet
     is_saved = until(lambda: len(files("files/documents")) == 2, 180)
     check("the scan is saved", is_saved, [files("files/documents"), texts()])
