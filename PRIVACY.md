@@ -14,7 +14,8 @@ your device. AquaScan has no account, no ads, no analytics and no telemetry. You
 documents stay in AquaScan's private app storage until you share them, save them elsewhere or
 upload them.
 
-Saved PDFs and the photos of a scan in progress are encrypted with AES-256-GCM. The key is
+Saved PDFs are encrypted with AES-256-GCM, and so is everything AquaScan keeps of a scan in
+progress: its photos, its edits, and text you have open on the Text screen. The key is
 protected by your phone's secure storage (the Android Keystore) and never leaves the phone, so
 a copy of AquaScan's files cannot be read anywhere else. Document names, dates and sizes are
 not encrypted. If a phone's secure storage does not work, AquaScan saves the scan unencrypted
@@ -30,7 +31,8 @@ phone deletes your documents for good, and AquaScan keeps itself out of phone ba
 cases a phone loses the keys in its secure storage, for example after a failed system update; then
 nobody can open the documents either. Save or share a copy of anything you want to keep.
 
-When you save or discard a scan, its photos are deleted, including those of pages you removed.
+A scan in progress is kept until you save or discard it, also when AquaScan is closed. Then its
+photos are deleted, including those of pages you removed.
 
 The **offline** build (F-Droid, and the default build) has no internet permission at all, so
 nothing can leave your device.

@@ -190,7 +190,7 @@ def main() -> None:
     # The button is there before the camera is, and a photo taken that early fails.
     check("the camera opens", until(camera_is_open, 40))
     tap("Capture", 40)
-    tap("Done (1)", 60)
+    tap("Review 1 page", 60)
     until(lambda: files("files/originals"), 10)
     photos = files("files/originals")
     check("the photo of the scan in progress is kept", len(photos) == 1, photos)
@@ -207,7 +207,8 @@ def main() -> None:
     nothing_readable("after saving")
 
     # The system may read any provider, so this stands in for an app that was given the document.
-    adb("root")
+    if b"cannot run as root" in adb("root", ok=False):
+        sys.exit("this emulator does not allow adb root: use a google_apis image, not one with Google Play")
     adb("wait-for-device")
     time.sleep(2)
     check("a shared document is the original, byte for byte", content(f"documents/{OLD_DATE * 1000}/Old.pdf") == old)

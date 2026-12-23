@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package com.dhivalabs.aquascan.core
 
+import kotlin.math.abs
+
 /** Thrown when the native core rejects input or fails to write a file. */
 class AquaScanException(message: String) : RuntimeException(message)
 
@@ -47,6 +49,17 @@ data class Quad(val topLeft: Point, val topRight: Point, val bottomRight: Point,
             val d = c[(i + 2) % 4]
             (b.x - a.x) * (d.y - b.y) - (b.y - a.y) * (d.x - b.x) > MIN_TURN
         }
+    }
+
+    /** The area inside the corners. */
+    fun area(): Float {
+        val c = corners
+        var twice = 0f
+        for (i in c.indices) {
+            val next = c[(i + 1) % c.size]
+            twice += c[i].x * next.y - next.x * c[i].y
+        }
+        return abs(twice) / 2
     }
 
     /** Moves one corner, e.g. while the user drags a handle. */

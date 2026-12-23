@@ -63,6 +63,7 @@ class AppSettings(private val prefs: SharedPreferences) {
 
     private val sortState = enumPref("sort", SortOrder.NEWEST, SortOrder.entries.toTypedArray())
     private val gridState = boolPref("grid", true)
+    private val moveHintState = boolPref("move_hint", true)
 
     private fun <T> MutableState<T>.save(key: String, v: T) {
         value = v
@@ -121,6 +122,11 @@ class AppSettings(private val prefs: SharedPreferences) {
         get() = gridState.value
         set(v) = gridState.save("grid", v)
 
+    /** Show how to select and move pages, until the user has done it once. */
+    var moveHint: Boolean
+        get() = moveHintState.value
+        set(v) = moveHintState.save("move_hint", v)
+
     fun resetAll() {
         prefs.edit().clear().apply()
         themeState.value = ThemeMode.SYSTEM
@@ -137,5 +143,6 @@ class AppSettings(private val prefs: SharedPreferences) {
         searchableState.value = true
         sortState.value = SortOrder.NEWEST
         gridState.value = true
+        moveHintState.value = true
     }
 }
