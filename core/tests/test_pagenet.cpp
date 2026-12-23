@@ -433,6 +433,126 @@ TEST(sides_that_really_bend_are_not_straightened) {
     }
 }
 
+TEST(a_clear_corner_at_the_photos_border_stays_where_it_is) {
+    // The sides curl next to the corner, so that their straight parts seem to
+    // meet outside the photo. 768 x 1024 pixels.
+    struct Case {
+        const char* what;
+        aq::PointF meet, corner;  // where the straight parts meet, and the corner
+    };
+    for (const Case& c : {Case{"in view", {-44, 80}, {5, 110}}, Case{"at the border", {-40, 70}, {1, 104}}}) {
+        const aq::PointF q[4] = {c.meet, {600, 30}, {740, 900}, {120, 985}};
+        std::vector<aq::PointF> ring;
+        for (int s = 0; s < 4; ++s)
+            for (int i = 0; i < 40; ++i) {
+                const float t = i / 40.0f, l = s == 0 ? t * 640 : s == 3 ? (1 - t) * 920 : 1e9f, z = std::max(0.0f, 1 - l / 150);
+                ring.push_back({q[s].x * (1 - t) + q[(s + 1) & 3].x * t + (c.corner.x - c.meet.x) * z * z, q[s].y * (1 - t) + q[(s + 1) & 3].y * t + (c.corner.y - c.meet.y) * z * z});
+            }
+        std::vector<aq::PointF> small(ring);
+        for (aq::PointF& p : small) p = {p.x / 8, p.y / 8};
+        const auto maps = ideal_maps(small, {{small[0], small[40], small[80], small[120]}});
+        const aq::PageOutline p = aq::page_from_maps(maps.data(), 1, 768, 1024);
+        CHECK(p.found);
+        CHECK_MSG(worst(p.quad, {{ring[0], ring[40], ring[80], ring[120]}}) < 16, "%s: corner at %.0f, %.0f", c.what, p.quad.p[0].x, p.quad.p[0].y);
+    }
+}
+
+TEST(a_flat_pages_corner_outside_the_photo_stays_outside) {
+    // The corner on the right lies 4.6 map pixels outside, and the network is
+    // half sure of a corner where the side leaves the photo.
+    const aq::Quad page{{{28.5f, 5.5f}, {100.6f, 16.9f}, {76.7f, 120.1f}, {2.5f, 106}}};
+    auto maps = ideal_maps(ring_of(page), page);
+    for (int y = 0; y < kMapHeight; ++y)
+        for (int x = 0; x < kMapWidth; ++x) {
+            const float dx = x + 0.5f - 95.3f, dy = y + 0.5f - 20.3f;
+            float& c = maps[2 * kPlane + y * kMapWidth + x];
+            c = std::max(c, 0.6f * std::exp(-(dx * dx + dy * dy) / 4.5f));
+        }
+    const aq::PageOutline p = aq::page_from_maps(maps.data(), 1, kMapWidth, kMapHeight);
+    CHECK(p.found && p.cut);
+    CHECK_MSG(worst(p.quad, page) < 1, "off by %.1f", worst(p.quad, page));
+}
+
+TEST(a_page_that_leaves_the_photo_is_not_clipped_at_its_border) {
+    // Sides that arch, and a network that is a little less sure right at the border.
+    const aq::Quad page{{{2, 5}, {95, 2}, {100, 126}, {4, 129}}};
+    std::vector<aq::PointF> ring;
+    for (int s = 0; s < 4; ++s)
+        for (int i = 0; i < 40; ++i) {
+            const float t = i / 40.0f, z = s ? 1 - t : t;
+            const float up = s & 1 ? 0 : -16 * z * (1 - z) - 18 * z * (1 - z) * (1 - 2 * z);
+            const aq::PointF a = page.p[s], b = page.p[(s + 1) & 3];
+            ring.push_back({a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t + up});
+        }
+    auto maps = ideal_maps(ring, page);
+    for (int y = 0; y < kMapHeight; ++y)
+        for (int x = 0; x < kMapWidth; ++x) {
+            const int i = y * kMapWidth + x;
+            if (!x || !y || x == kMapWidth - 1 || y == kMapHeight - 1) maps[i] *= 0.95f;
+            maps[kPlane + i] *= 0.9f;
+        }
+    const aq::PageOutline p = aq::page_from_maps(maps.data(), 1, kMapWidth, kMapHeight);
+    CHECK(p.found && p.cut);
+    CHECK_MSG(worst(p.quad, page) < 2.5, "off by %.1f", worst(p.quad, page));
+}
+
+TEST(a_strip_of_table_next_to_the_page_is_left_out) {
+    // The network is almost sure that the strip on the right belongs to the
+    // page, but sees the page's edge in between. In map pixels.
+    const aq::Quad page{{{12, 14}, {68, 17}, {66, 108}, {10, 104}}};
+    const std::vector<aq::PointF> strip = {{68, 17}, {84, 10}, {83, 118}, {66, 108}};
+    auto maps = ideal_maps(ring_of(page), page);
+    for (int y = 0; y < kMapHeight; ++y)
+        for (int x = 0; x < kMapWidth; ++x)
+            if (inside(strip, x + 0.5f, y + 0.5f)) maps[y * kMapWidth + x] = std::max(maps[y * kMapWidth + x], 0.7f);
+    const aq::PageOutline p = aq::page_from_maps(maps.data(), 1, kMapWidth, kMapHeight);
+    CHECK(p.found);
+    CHECK_MSG(worst(p.quad, page) < 1.5, "off by %.1f", worst(p.quad, page));
+    CHECK_MSG(p.confidence > 0.8f, "confidence %.2f", p.confidence);
+    // Without that edge the strip stays, and the outline is trusted less.
+    for (int i = 0; i < kPlane; ++i) {
+        const int x = i % kMapWidth;
+        if (x > 60) maps[kPlane + i] = 0;
+    }
+    const aq::PageOutline q = aq::page_from_maps(maps.data(), 1, kMapWidth, kMapHeight);
+    CHECK_MSG(q.confidence < p.confidence - 0.1f, "confidence %.2f", q.confidence);
+}
+
+TEST(a_large_picture_on_the_page_is_not_cut_off) {
+    // The network is a little less sure of the page where a dark picture is
+    // printed on it, and sees the picture's edge as well as the page's.
+    const aq::Quad page{{{12, 14}, {80, 17}, {78, 108}, {10, 104}}};
+    const std::vector<aq::PointF> picture = {{12, 14}, {42, 15.3f}, {40, 105.8f}, {10, 104}};
+    auto maps = ideal_maps(ring_of(page), page);
+    for (int y = 0; y < kMapHeight; ++y)
+        for (int x = 0; x < kMapWidth; ++x) {
+            const int i = y * kMapWidth + x;
+            if (!inside(picture, x + 0.5f, y + 0.5f)) continue;
+            maps[i] = std::min(maps[i], 0.7f);
+            if (x < 38) maps[kPlane + i] *= 0.3f;
+            else maps[kPlane + i] = 1;
+        }
+    const aq::PageOutline p = aq::page_from_maps(maps.data(), 1, kMapWidth, kMapHeight);
+    CHECK(p.found);
+    CHECK_MSG(worst(p.quad, page) < 2.5, "off by %.1f", worst(p.quad, page));
+}
+
+TEST(half_a_page_is_never_sure) {
+    // A picture on the upper part of the page with a very dark patch: the
+    // outline of the whole page looks odd, the one of the lower part does not.
+    const aq::Quad page{{{12, 14}, {80, 17}, {78, 108}, {10, 104}}};
+    auto maps = ideal_maps(ring_of(page), page);
+    for (int y = 0; y < kMapHeight; ++y)
+        for (int x = 0; x < kMapWidth; ++x) {
+            const int i = y * kMapWidth + x;
+            if (y < 60) maps[i] *= 0.7f;
+            if (y < 60 && x >= 28 && x < 60) maps[i] *= 0.3f;
+            if ((y == 59 || y == 60) && x > 11 && x < 79) maps[kPlane + i] = 1;
+        }
+    const aq::PageOutline p = aq::page_from_maps(maps.data(), 1, kMapWidth, kMapHeight);
+    CHECK_MSG(!p.found || p.confidence < 0.3f || worst(p.quad, page) < 3, "confidence %.2f, off by %.1f", p.confidence, worst(p.quad, page));
+}
+
 TEST(page_input_is_normalised_and_transposed) {
     aq::Image img(400, 300, 3);
     for (int y = 0; y < 300; ++y)

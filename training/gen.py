@@ -378,8 +378,9 @@ class Backgrounds:
 
 # --- geometry --------------------------------------------------------------
 
-def bend_sheet(rng, aspect, strength):
-    """Mesh of a sheet (width 2, height 2 * aspect) bent in 3D. Bends keep lengths along the bend direction."""
+def bend_sheet(rng, aspect, strength, crumpled=0):
+    """Mesh of a sheet (width 2, height 2 * aspect) bent in 3D. Bends keep lengths along the bend direction.
+    crumpled is the share of sheets that were squeezed and smoothed out again."""
     u, v = np.meshgrid(np.linspace(-1, 1, GW), np.linspace(-aspect, aspect, GH))
     P = np.stack([u, v, np.zeros_like(u)], -1)
 
@@ -433,18 +434,27 @@ def bend_sheet(rng, aspect, strength):
         P = roll(P, ang, lambda s: k * (s > at))
     if rng.random() < .35:   # crumple
         P[..., 2] += (cv2.resize(rng.normal(0, 1, (6, 5)).astype(np.float32), (GW, GH), interpolation=cv2.INTER_CUBIC)) * .02 * strength
+    if rng.random() < crumpled:
+        a = rng.uniform(.3, 1)
+        for cells, up, along in ((5, .05, .012), (11, .018, .005)):
+            size = (max(3, int(cells * aspect)), cells)
+            for axis, most in ((2, up), (0, along), (1, along)):
+                n = cv2.resize(rng.normal(0, 1, size).astype(np.float32), (GW, GH), interpolation=cv2.INTER_CUBIC if axis == 2 and cells < 9 else cv2.INTER_LINEAR)
+                P[..., axis] += n * most * a
     return P
 
 
-def camera(rng, P, aspect, w, h, cover):
-    """Projects the sheet. Returns pixel x, y and depth."""
-    tilt = min(abs(rng.normal(0, 22)), 58) * np.pi / 180
+def camera(rng, P, aspect, w, h, cover, close=False):
+    """Projects the sheet. Returns pixel x, y and depth. A close photo is taken from above and upright."""
+    tilt = min(abs(rng.normal(0, 11 if close else 22)), 58) * np.pi / 180
     ta = rng.uniform(0, 2 * np.pi)
     ax = np.array([np.cos(ta), np.sin(ta), 0])
     K = np.array([[0, -ax[2], ax[1]], [ax[2], 0, -ax[0]], [-ax[1], ax[0], 0]])
     R = np.eye(3) + np.sin(tilt) * K + (1 - np.cos(tilt)) * K @ K
     r = rng.random()
     roll = rng.normal(0, 7) if r < .6 else (rng.normal(0, 7) + 90 * rng.integers(1, 4) if r < .82 else rng.uniform(0, 360))
+    if close:
+        roll = rng.normal(0, 4) + (180 if r < .2 else 0)
     roll = np.deg2rad(roll)
     Z = np.array([[np.cos(roll), -np.sin(roll), 0], [np.sin(roll), np.cos(roll), 0], [0, 0, 1]])
     Q = P @ (Z @ R).T
@@ -649,6 +659,34 @@ def draw_dark(rng, img, h, w, page):
     return out + glow[..., None] * (tone if rng.random() < .5 else rng.uniform(.8, 1.05, 3))
 
 
+def draw_rim(rng, img, h, w, page, back):
+    """The table ends close to the page and something else begins, often brighter and in line with
+    the page. The strip of table in between is easily taken for a dark part of the page."""
+    c = [page[i] for i in (0, GW - 1, GW + GH - 2, 2 * GW + GH - 3)]
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    first = int(rng.integers(4))
+    for i in range(1 if rng.random() < .7 else 2):
+        a, b = c[(first + i) % 4], c[(first + i + 1) % 4]
+        ang = np.arctan2(*(b - a)[::-1]) + rng.normal(0, .05 if rng.random() < .7 else .25)
+        n = np.array([-np.sin(ang), np.cos(ang)])
+        n = n * (np.sign(n @ (a + b - 2 * page.mean(0))) or 1)
+        reach = float((page @ n).max())
+        room = float(max(q @ n for q in np.array([[0, 0], [w, 0], [w, h], [0, h]], float))) - reach
+        if room < .03 * w:
+            continue
+        d = xx * n[0] + yy * n[1] - reach - rng.uniform(.1, .95) * min(room, .4 * w)
+        if rng.random() < .6:
+            far = np.ones((h, w, 3), np.float32) * _colour(rng) * rng.uniform(.4, 1.3) + (_noise(rng, h, w, (rng.uniform(4, 60), rng.uniform(4, 60)))[..., None] - .5) * rng.uniform(0, 40)
+        else:
+            far = back.patch(rng, h, w).astype(np.float32) * rng.uniform(.4, 1.5)
+        s = rng.uniform(.6, 5)
+        m = np.clip(d / s + .5, 0, 1)[..., None]
+        img = img * (1 - m) + far * m
+        if rng.random() < .4:     # the rim itself, lit or in the shade
+            img = img + (np.exp(-(d / (s + rng.uniform(.5, 3))) ** 2) * rng.uniform(-50, 70))[..., None]
+    return np.clip(img, 0, 255)
+
+
 def dark_sides(t):
     """How much of each side of a printed page is dark: top, right, bottom, left."""
     g = t.mean(-1)
@@ -801,7 +839,7 @@ class RealSheets:
             self.cache[f] = (d["photo"], d["grid"].astype(np.float64))
         return self.cache[f]
 
-    def pose(self, rng, w, h, cover):
+    def pose(self, rng, w, h, cover, close=False):
         photo, grid = self.load(self.files[rng.integers(len(self.files))])
         pts = grid.reshape(-1, 2)
         ring = np.concatenate([grid[0], grid[1:, -1], grid[-1, -2::-1], grid[-2:0:-1, 0]]).astype(np.float32)
@@ -809,12 +847,12 @@ class RealSheets:
         cv2.fillPoly(white, [ring.astype(np.int32)], 1)
         level = np.percentile(photo[white > 0], 85)
         r = rng.random()
-        ang = np.deg2rad(rng.normal(0, 8) if r < .6 else rng.uniform(0, 360))
+        ang = np.deg2rad(rng.normal(0, 4 if close else 8) if close or r < .6 else rng.uniform(0, 360))
         c0 = (pts.min(0) + pts.max(0)) / 2
         size = np.ptp(pts, axis=0).max()
         R = np.array([[np.cos(ang), -np.sin(ang), 0], [np.sin(ang), np.cos(ang), 0], [0, 0, 1]])
         A = R @ np.array([[1 / size, 0, -c0[0] / size], [0, 1 / size, -c0[1] / size], [0, 0, 1]])
-        T = np.array([[1, 0, 0], [0, 1, 0], [rng.normal(0, .22), rng.normal(0, .22), 1]]) @ A     # extra tilt
+        T = np.array([[1, 0, 0], [0, 1, 0], [rng.normal(0, .1 if close else .22), rng.normal(0, .1 if close else .22), 1]]) @ A     # extra tilt
         q = np.c_[pts, np.ones(len(pts))] @ T.T
         xy = q[:, :2] / q[:, 2:]
         lo, hi = xy.min(0), xy.max(0)
@@ -834,6 +872,8 @@ class Generator:
         self.sheets = RealSheets(textures)
         self.pages = [self.new_page(rng) for _ in range(bank)]
         self.desks = .3       # share of scenes with a desk's edges in view
+        self.dark = .2        # share of pages on a dark table
+        self.close = .45      # share of pages that fill the photo, as in an ordinary scan
         self.photos = False   # also return the scene at the size it was drawn, for tests
 
     def with_photo(self, rng, out, img):
@@ -923,16 +963,19 @@ class Generator:
         aspect = t.shape[0] / t.shape[1]
         strength = 0 if rng.random() < .28 else abs(rng.normal(0, .65)) + .05
         real = None
-        use_real = kind == 0 and self.sheets.files and 1.1 < aspect < 1.7 and rng.random() < .3
+        close = kind == 0 and rng.random() < self.close
+        use_real = kind == 0 and self.sheets.files and 1.1 < aspect < 1.7 and rng.random() < (.45 if close else .3)
         for _ in range(20):
             c = rng.random()
             cover = rng.uniform(1.9, 3.0) if kind == 2 else rng.uniform(*((.18, .27) if c < .03 else (.27, .5) if c < (.4 if desk else .16) else (.5, .98) if c < .82 else (.98, 1.35)))
+            if close:
+                cover = rng.uniform(.84, 1) if c < .7 else rng.uniform(1, 1.12)
             got = None
             if use_real:
-                X, real = self.sheets.pose(rng, w, h, cover)
+                X, real = self.sheets.pose(rng, w, h, cover, close)
                 got = X, None
             else:
-                got = camera(rng, bend_sheet(rng, aspect, strength), aspect, w, h, cover)
+                got = camera(rng, bend_sheet(rng, aspect, strength, .35 if close else .08), aspect, w, h, cover, close)
             if got is not None:
                 X, Q = got
                 ring = np.concatenate([X[0, :, :2], X[1:, -1, :2], X[-1, -2::-1, :2], X[-2:0:-1, 0, :2]]).astype(np.float32)
@@ -954,8 +997,12 @@ class Generator:
             img = draw_under(rng, img, h, w, self.tex, ring)
         if rng.random() < .1:
             img = draw_window(rng, img, h, w, rng.random() < .5)
-        elif rng.random() < .16:
+        elif rng.random() < self.dark:
             img = draw_dark(rng, img, h, w, ring)
+            if rng.random() < .5:
+                img = draw_rim(rng, img, h, w, ring, self.back)
+        elif rng.random() < .07:
+            img = draw_rim(rng, img, h, w, ring, self.back)
         if real is None:
             N = _normals(Q)
             ldir = np.array([rng.normal(0, .7), rng.normal(0, .7), 1.0])

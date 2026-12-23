@@ -21,13 +21,14 @@ SHARD = 500
 
 
 def make(job):
-    out, idx, textures, seed = job
+    out, idx, textures, seed, close = job
     path = os.path.join(out, f"s{idx:05d}")
     if os.path.exists(path + ".x.npy"):
         return 0
     global _g
     if "_g" not in globals():
         _g = gen.Generator(seed * 100003 + idx, textures)
+        _g.close = close
     rng = np.random.default_rng(seed * 1000003 + idx)
     x = np.zeros((SHARD, gen.H, gen.W, 3), np.uint8)
     y = np.zeros((SHARD, gen.H // 2, gen.W // 2, 4), np.uint8)
@@ -54,9 +55,10 @@ if __name__ == "__main__":
     ap.add_argument("--workers", type=int, default=os.cpu_count())
     ap.add_argument("--textures")
     ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--close", type=float, default=.45, help="share of pages that fill the photo")
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
-    jobs = [(a.out, i, a.textures, a.seed) for i in range(a.start, a.start + a.count // SHARD)]
+    jobs = [(a.out, i, a.textures, a.seed, a.close) for i in range(a.start, a.start + a.count // SHARD)]
     gen.preload(a.textures)
     t0 = time.time()
     done = 0
