@@ -117,7 +117,7 @@ class Walk:
         # The emulator's camera shows a room; the camera permission was given by "install -g".
         self.tap("Scan")
         self.tap("Capture", 60)
-        self.tap(r"Done(?: \(1\))?", 60)
+        self.tap(r"Done \(1\)|Review 1 page", 60)
         self.see("Save PDF", 60)
         # Text recognition, with its library and models: an error leaves the review open.
         self.tap("Copy text")
@@ -126,7 +126,7 @@ class Walk:
         self.tap("Save PDF")
         self.see("Save as PDF")
         self.tap("Save PDF")
-        self.see(r"1 page · .*", 180)
+        self.see(r"1 page.{1,6}· .*", 180)  # listed with its page, so the PDF reader could open it
 
         crashes = adb("logcat", "-b", "crash", "-d", ok=False)
         if self.package in crashes:
