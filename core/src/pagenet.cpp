@@ -113,6 +113,13 @@ struct Peak {
     double heat;
 };
 
+// How far a point lies inside the photo.
+double depth(V p) { return std::min(std::min(p.x, MW - p.x), std::min(p.y, MH - p.y)); }
+
+// A corner that the network sees right at the photo's border is a corner, even
+// if the sides, which can curl there, seem to meet further out.
+constexpr double kAtBorder = 3, kClear = 0.55;
+
 // Where the photo's border cuts off a corner of the page, continues the two
 // sides until they meet outside. The new corners are added to `corners`.
 Ring extend_corners(const Ring& in, std::vector<Peak>* corners) {
@@ -152,16 +159,23 @@ Ring extend_corners(const Ring& in, std::vector<Peak>* corners) {
         V pa, da, pb, db;
         if (run < n && direction(i, -1, &pa, &da) && direction((first + k + run) % n, 1, &pb, &db)) {
             bool ok;
-            const V x = crossing(pa, da, pb, db, &ok);
+            V x = crossing(pa, da, pb, db, &ok);
             const double ox = std::max(-x.x, x.x - MW), oy = std::max(-x.y, x.y - MH);
             const bool ahead = dot(x - pa, da) > 0 && dot(x - pb, db) > 0;
             // Two halves of one side that bulges out of the photo meet head-on.
             const bool one_side = dot(da, db) < -0.8 * len(da) * len(db);
             if (ok && ahead && !one_side && std::max(ox, oy) > -1.5 && ox < 0.14 * MW && oy < 0.14 * MH) {
                 const V a = in.p[i], b = in.p[(first + k + run) % n];
+                const Peak* seen = nullptr;
+                for (const Peak& c : *corners) {
+                    if (c.heat < kClear || depth(c.at) >= kAtBorder || len(x - c.at) < kAtBorder || (seen && seen->heat >= c.heat)) continue;
+                    for (int q = -1; q <= run; ++q)
+                        if (len(in.p[(first + k + q) % n] - c.at) < kAtBorder) { seen = &c; break; }
+                }
+                if (seen) x = seen->at;
                 const int na = std::max(1, static_cast<int>(len(x - a))), nb = std::max(1, static_cast<int>(len(b - x)));
                 for (int q = 1; q <= na; ++q) { out.p.push_back(a + (x - a) * (static_cast<double>(q) / na)); out.cut.push_back(Ring::GUESS); }
-                corners->push_back({x, 0.5});
+                if (!seen) corners->push_back({x, 0.5});
                 for (int q = 1; q < nb; ++q) { out.p.push_back(x + (b - x) * (static_cast<double>(q) / nb)); out.cut.push_back(Ring::GUESS); }
                 k += run;
             }
@@ -369,9 +383,6 @@ Ring uncover_corners(const Ring& in, const float* hand, std::vector<Peak>* corne
     }
     return out;
 }
-
-// How far a point lies inside the photo.
-double depth(V p) { return std::min(std::min(p.x, MW - p.x), std::min(p.y, MH - p.y)); }
 
 // How badly one smooth curve explains the ring between points i and j.
 Seg segment_cost(const Ring& r, int i, int j) {
@@ -731,12 +742,12 @@ void page_input(const ImageView& photo, float* dst) {
     }
 }
 
-PageOutline page_from_maps(const float* maps, float score, int width, int height) {
+namespace {
+
+// The outline of the area where the mask, the first of the maps, is above one half.
+PageOutline outline_of(const float* maps, float score, int width, int height) {
     PageOutline out;
     const int plane = MW * MH;
-    for (int i = 0; i < 4 * plane; ++i)
-        if (!std::isfinite(maps[i])) return out;
-    if (!(score >= 0.35f) || width <= 0 || height <= 0) return out;
     double sum;
     int count;
     const std::vector<uint8_t> in = largest_area(maps, &sum, &count);
@@ -787,8 +798,8 @@ PageOutline page_from_maps(const float* maps, float score, int width, int height
             }
             // Next to a side that is the photo's border, the crossing lies on the border, give or take a rounding.
             // Close to the photo's border only half of the corner's spot is visible,
-            // so its centre says little.
-            const bool half = peak && depth(peak->at) < 3;
+            // so its centre says little, unless it is clear.
+            const double most = !peak || depth(peak->at) >= kAtBorder ? 1.6 : peak->heat < kClear ? 1e9 : kAtBorder;
             // Under a finger the outline is rounded off and the spot is blurred,
             // but the visible parts of both sides still point at the corner.
             if (ok && ring.cut[pick[i]] == Ring::HIDDEN && !before.guessed && !after.guessed && len(x - at) < 14 && (!peak || len(x - peak->at) < 8)) {
@@ -796,7 +807,7 @@ PageOutline page_from_maps(const float* maps, float score, int width, int height
                 continue;
             }
             if (ok && before.all_cut() && after.all_cut()) corner[i] = x;
-            else if (ok && (out_by > -0.01 || len(x - at) < 5) && (!peak || half || len(x - peak->at) < 1.6)) corner[i] = x;
+            else if (ok && (out_by > -0.01 || len(x - at) < 5) && (!peak || len(x - peak->at) < most)) corner[i] = x;
             else if (peak) corner[i] = peak->at;
         }
         if (!again) break;
@@ -909,6 +920,78 @@ PageOutline page_from_maps(const float* maps, float score, int width, int height
     out.confidence = static_cast<float>(std::clamp(score * std::clamp(sure * 1.6 - 0.6, 0.0, 1.0) * std::min(1.0, 0.35 + edge) * fit_ok, 0.0, 1.0));
     out.found = true;
     return out;
+}
+
+// How well an outline agrees with the edges the network sees, 0 to 1: it should
+// follow an edge everywhere, and leave none out.
+double agreement(const PageOutline& page, const float* edge, int width, int height) {
+    const bool flip = width > height;
+    const double kx = static_cast<double>(MW) / (flip ? height : width), ky = static_cast<double>(MH) / (flip ? width : height);
+    const auto to_map = [&](PointF q) { return flip ? V{q.y * kx, q.x * ky} : V{q.x * kx, q.y * ky}; };
+    std::vector<uint8_t> near(static_cast<size_t>(MW) * MH, 0);
+    double on = 0;
+    int n = 0;
+    for (const auto& side : page.side)
+        for (int i = 0; i + 1 < kSidePoints; ++i) {
+            const V a = to_map(side[i]), b = to_map(side[i + 1]);
+            const int steps = static_cast<int>(std::clamp(std::ceil(len(b - a)), 1.0, static_cast<double>(MH)));
+            for (int k = 0; k < steps; ++k) {
+                const V p = a + (b - a) * (static_cast<double>(k) / steps);
+                if (!(depth(p) >= 1.5)) continue;
+                const int x = static_cast<int>(p.x), y = static_cast<int>(p.y);
+                float best = 0;
+                for (int v = std::max(0, y - 2); v <= std::min(MH - 1, y + 2); ++v)
+                    for (int u = std::max(0, x - 2); u <= std::min(MW - 1, x + 2); ++u) {
+                        near[static_cast<size_t>(v) * MW + u] = 1;
+                        if (std::abs(u - x) < 2 && std::abs(v - y) < 2) best = std::max(best, edge[v * MW + u]);
+                    }
+                on += best;
+                ++n;
+            }
+        }
+    double all = 0, followed = 0;
+    for (int y = 2; y < MH - 2; ++y)
+        for (int x = 2; x < MW - 2; ++x) {
+            const float e = edge[y * MW + x];
+            if (e <= 0.25f) continue;
+            all += e;
+            if (near[static_cast<size_t>(y) * MW + x]) followed += e;
+        }
+    if (!n || all < 8) return 1;  // a close-up without edges
+    on /= n;
+    followed /= all;
+    return 2 * on * followed / std::max(on + followed, 1e-9);
+}
+
+}  // namespace
+
+PageOutline page_from_maps(const float* maps, float score, int width, int height) {
+    const int plane = MW * MH;
+    for (int i = 0; i < 4 * plane; ++i)
+        if (!std::isfinite(maps[i])) return {};
+    if (!(score >= 0.35f) || width <= 0 || height <= 0) return {};
+    const float* edge = maps + plane;
+    // An outline that does not fit the edges is likely to be wrong.
+    const auto look = [&](const float* m, double* fit) {
+        PageOutline page = outline_of(m, score, width, height);
+        *fit = page.found ? agreement(page, edge, width, height) : 0;
+        page.confidence *= static_cast<float>(std::clamp((*fit - 0.4) / 0.5, 0.0, 1.0));
+        return page;
+    };
+    double fit;
+    PageOutline page = look(maps, &fit);
+    if (fit > 0.95) return page;
+    // The network is sometimes half sure that a strip of table, or a sheet next
+    // to the page, belongs to it, and still sees the edge in between. Then the
+    // area where it is surer fits the edges better.
+    std::vector<float> surer(maps, maps + 4 * plane);
+    for (const float level : {0.8f, 0.9f, 0.97f}) {
+        for (int i = 0; i < plane; ++i) surer[i] = maps[i] < level ? 0.5f * maps[i] / level : 0.5f + 0.5f * (maps[i] - level) / (1 - level);
+        double f;
+        const PageOutline other = look(surer.data(), &f);
+        if (f > fit + 0.03 && other.confidence >= std::min(page.confidence, 0.3f)) { page = other; fit = f; }
+    }
+    return page;
 }
 
 namespace {
