@@ -63,8 +63,9 @@ def what_the_app_does() -> None:
     print(f"--- log of the app (process {pid or 'gone'})")
     lines = adb("logcat", "-d", ok=False).decode(errors="replace").splitlines()
     camera = re.compile(r"CameraX|ImageCapture|TakePicture|CapturePipeline|CXCP|Camera3|CameraService|CameraProvider|Toast|ANR in|EmulatedCamera", re.I)
-    lines = [x[:300] for x in lines if "EGL_emulation" not in x and (pid and re.search(rf"\b{pid}\b", x) or camera.search(x))]
-    print("\n".join(lines[-160:]))
+    chatter = re.compile(r"EGL_emulation|DeferrableSurface|SupportedOutputSizes|applyFeaturesToConfig|updateState|State3AControl|CameraQuirks")
+    lines = [x[:200] for x in lines if not chatter.search(x) and (pid and re.search(rf"\b{pid}\b", x) or camera.search(x))]
+    print("\n".join(lines[-260:]))
     print(adb("logcat", "-b", "crash", "-d", ok=False).decode(errors="replace")[-3000:])
     print(app("ls -l files/originals files/scratch cache", ok=False).decode(errors="replace"))
     if pid:
@@ -102,6 +103,12 @@ def until(condition, seconds: float) -> bool:
             return True
         time.sleep(1)
     return False
+
+
+def camera_is_open() -> bool:
+    """True once the system lists the app as a user of the camera."""
+    state = adb("shell", "dumpsys media.camera", ok=False).decode(errors="replace")
+    return PKG in state.partition("Active Camera Clients")[2].partition("Allowed user IDs")[0]
 
 
 def two_page_pdf() -> bytes:
@@ -180,6 +187,8 @@ def main() -> None:
         what_the_app_does()
 
     tap("Scan")
+    # The button is there before the camera is, and a photo taken that early fails.
+    check("the camera opens", until(camera_is_open, 40))
     tap("Capture", 40)
     tap("Done (1)", 60)
     until(lambda: files("files/originals"), 10)
