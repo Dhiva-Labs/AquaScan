@@ -42,19 +42,23 @@ two change together.
 | | |
 | --- | --- |
 | SHA-256 | `80c895881d1c9a48e1119b7d595b67c1944f1e5470aa8e142fe5536478caca20` |
-| Photos | 64,500 generated ones, 1,000 of them for checking only |
-| Steps | 24,500 |
+| Photos | 104,500 generated ones, about 2,000 of them for checking only |
+| Steps | 44,500 in four runs, each starting from the one before |
+| Weights | the average of those after the second run (24,500 steps) and after the fourth |
 
-The generator has learned more since: dark and polished tables, large pictures,
-hands of natural size, cables and pens over the edge, washed-out paper, crumpled
-sheets, and pages that fill the photo as in an ordinary scan. A model trained
-without those last ones found more flat pages but was less exact on bent sheets
-(overlap 0.911 instead of 0.930), so it did not replace this one.
+Between the runs the generator learned to draw what the model before it got
+wrong: dark and polished tables, large pictures, hands of natural size, cables
+and pens over the edge, washed-out paper, crumpled sheets, and pages that fill
+the photo as in an ordinary scan (`data.py --close`). Without those last ones,
+the third run found more flat pages but was less exact on bent sheets. The
+average with the second run finds nearly as many pages as the fourth alone, and
+fewer photos come out worse than before. Tables that end close to the page
+(`draw_rim` in `gen.py`) came later; this model has not seen them.
 
 Results on photos that were never used for training, found with an overlap of
 more than one half:
 
 | Real photos | Classic search | This model |
 | --- | --- | --- |
-| SmartDoc 2015, 300 frames of video on five desks | 24% | 97% |
-| UVDoc benchmark, 50 bent and folded sheets | 64% | 94% |
+| SmartDoc 2015, 300 frames of video on five desks | 24% | 99% |
+| UVDoc benchmark, 50 bent and folded sheets | 64% | 98% |

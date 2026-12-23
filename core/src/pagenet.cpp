@@ -922,13 +922,26 @@ PageOutline outline_of(const float* maps, float score, int width, int height) {
     return out;
 }
 
-// How well an outline agrees with the edges the network sees, 0 to 1: it should
-// follow an edge everywhere, and leave none out.
-double agreement(const PageOutline& page, const float* edge, int width, int height) {
+// How well an outline agrees with the edges the network sees.
+struct Agreement {
+    double fit = 0;             // 0 to 1: it should follow an edge everywhere, and leave none out
+    std::vector<uint8_t> near;  // the map pixels along the outline
+};
+
+// Goes over the map pixels where the network sees an edge.
+template <class F>
+void for_each_edge(const float* edge, F f) {
+    for (int y = 2; y < MH - 2; ++y)
+        for (int x = 2; x < MW - 2; ++x)
+            if (edge[y * MW + x] > 0.25f) f(static_cast<size_t>(y) * MW + x);
+}
+
+Agreement agreement(const PageOutline& page, const float* edge, int width, int height) {
     const bool flip = width > height;
     const double kx = static_cast<double>(MW) / (flip ? height : width), ky = static_cast<double>(MH) / (flip ? width : height);
     const auto to_map = [&](PointF q) { return flip ? V{q.y * kx, q.x * ky} : V{q.x * kx, q.y * ky}; };
-    std::vector<uint8_t> near(static_cast<size_t>(MW) * MH, 0);
+    Agreement out;
+    out.near.assign(static_cast<size_t>(MW) * MH, 0);
     double on = 0;
     int n = 0;
     for (const auto& side : page.side)
@@ -942,7 +955,7 @@ double agreement(const PageOutline& page, const float* edge, int width, int heig
                 float best = 0;
                 for (int v = std::max(0, y - 2); v <= std::min(MH - 1, y + 2); ++v)
                     for (int u = std::max(0, x - 2); u <= std::min(MW - 1, x + 2); ++u) {
-                        near[static_cast<size_t>(v) * MW + u] = 1;
+                        out.near[static_cast<size_t>(v) * MW + u] = 1;
                         if (std::abs(u - x) < 2 && std::abs(v - y) < 2) best = std::max(best, edge[v * MW + u]);
                     }
                 on += best;
@@ -950,17 +963,26 @@ double agreement(const PageOutline& page, const float* edge, int width, int heig
             }
         }
     double all = 0, followed = 0;
-    for (int y = 2; y < MH - 2; ++y)
-        for (int x = 2; x < MW - 2; ++x) {
-            const float e = edge[y * MW + x];
-            if (e <= 0.25f) continue;
-            all += e;
-            if (near[static_cast<size_t>(y) * MW + x]) followed += e;
-        }
-    if (!n || all < 8) return 1;  // a close-up without edges
+    for_each_edge(edge, [&](size_t i) {
+        all += edge[i];
+        if (out.near[i]) followed += edge[i];
+    });
+    out.fit = 1;
+    if (!n || all < 8) return out;  // a close-up without edges
     on /= n;
     followed /= all;
-    return 2 * on * followed / std::max(on + followed, 1e-9);
+    out.fit = 2 * on * followed / std::max(on + followed, 1e-9);
+    return out;
+}
+
+// How much of the edges that one outline follows another leaves out, 0 to 1.
+double left_out(const Agreement& one, const Agreement& other, const float* edge) {
+    double all = 0, lost = 0;
+    for_each_edge(edge, [&](size_t i) {
+        all += edge[i];
+        if (one.near[i] && !other.near[i]) lost += edge[i];
+    });
+    return lost / std::max(all, 1e-9);
 }
 
 }  // namespace
@@ -972,24 +994,31 @@ PageOutline page_from_maps(const float* maps, float score, int width, int height
     if (!(score >= 0.35f) || width <= 0 || height <= 0) return {};
     const float* edge = maps + plane;
     // An outline that does not fit the edges is likely to be wrong.
-    const auto look = [&](const float* m, double* fit) {
+    const auto look = [&](const float* m, Agreement* a) {
         PageOutline page = outline_of(m, score, width, height);
-        *fit = page.found ? agreement(page, edge, width, height) : 0;
-        page.confidence *= static_cast<float>(std::clamp((*fit - 0.4) / 0.5, 0.0, 1.0));
+        *a = page.found ? agreement(page, edge, width, height) : Agreement();
+        page.confidence *= static_cast<float>(std::clamp((a->fit - 0.4) / 0.5, 0.0, 1.0));
         return page;
     };
-    double fit;
-    PageOutline page = look(maps, &fit);
-    if (fit > 0.95) return page;
+    Agreement first;
+    PageOutline page = look(maps, &first);
+    if (first.fit > 0.95) return page;
     // The network is sometimes half sure that a strip of table, or a sheet next
     // to the page, belongs to it, and still sees the edge in between. Then the
-    // area where it is surer fits the edges better.
+    // area where it is surer fits the edges better. A picture printed on the
+    // page has such an edge too, but without it the page's own edge is left out.
+    // Only an outline that is worth nothing may be replaced by any other.
+    const bool keep = page.confidence >= 0.02f;
+    double fit = first.fit;
     std::vector<float> surer(maps, maps + 4 * plane);
     for (const float level : {0.8f, 0.9f, 0.97f}) {
         for (int i = 0; i < plane; ++i) surer[i] = maps[i] < level ? 0.5f * maps[i] / level : 0.5f + 0.5f * (maps[i] - level) / (1 - level);
-        double f;
-        const PageOutline other = look(surer.data(), &f);
-        if (f > fit + 0.03 && other.confidence >= std::min(page.confidence, 0.3f)) { page = other; fit = f; }
+        Agreement a;
+        const PageOutline other = look(surer.data(), &a);
+        if (!(a.fit > fit + 0.03) || other.confidence < std::min(page.confidence, 0.3f)) continue;
+        if (keep && left_out(first, a, edge) > 0.03) continue;
+        page = other;
+        fit = a.fit;
     }
     return page;
 }

@@ -479,6 +479,25 @@ TEST(a_strip_of_table_next_to_the_page_is_left_out) {
     CHECK_MSG(q.confidence < p.confidence - 0.1f, "confidence %.2f", q.confidence);
 }
 
+TEST(a_large_picture_on_the_page_is_not_cut_off) {
+    // The network is a little less sure of the page where a dark picture is
+    // printed on it, and sees the picture's edge as well as the page's.
+    const aq::Quad page{{{12, 14}, {80, 17}, {78, 108}, {10, 104}}};
+    const std::vector<aq::PointF> picture = {{12, 14}, {42, 15.3f}, {40, 105.8f}, {10, 104}};
+    auto maps = ideal_maps(ring_of(page), page);
+    for (int y = 0; y < kMapHeight; ++y)
+        for (int x = 0; x < kMapWidth; ++x) {
+            const int i = y * kMapWidth + x;
+            if (!inside(picture, x + 0.5f, y + 0.5f)) continue;
+            maps[i] = std::min(maps[i], 0.7f);
+            if (x < 38) maps[kPlane + i] *= 0.3f;
+            else maps[kPlane + i] = 1;
+        }
+    const aq::PageOutline p = aq::page_from_maps(maps.data(), 1, kMapWidth, kMapHeight);
+    CHECK(p.found);
+    CHECK_MSG(worst(p.quad, page) < 2.5, "off by %.1f", worst(p.quad, page));
+}
+
 TEST(page_input_is_normalised_and_transposed) {
     aq::Image img(400, 300, 3);
     for (int y = 0; y < 300; ++y)
