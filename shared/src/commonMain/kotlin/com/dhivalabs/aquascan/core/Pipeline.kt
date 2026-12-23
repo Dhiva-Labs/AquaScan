@@ -11,7 +11,7 @@ fun ScanEngine.detectOnPreview(frame: ScanImage, previewSize: Int = 480): Detect
     if (small === frame) return d
     val sx = frame.width.toFloat() / small.width
     val sy = frame.height.toFloat() / small.height
-    return d.copy(quad = d.quad.scaled(sx, sy))
+    return d.copy(quad = d.quad.scaled(sx, sy), shape = d.shape?.scaled(sx, sy))
 }
 
 /**

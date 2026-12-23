@@ -15,11 +15,26 @@ namespace {
 // for a 4:3 photo 0.75 of the longer side.
 constexpr float kTypicalFocal = 0.75f;
 
-bool usable(const Quad& q, int w, int h) {
+// Makes a crop that can be drawn. Corners dragged across each other or onto
+// one line do not describe a sheet; the box around them is shown instead.
+// False only for coordinates that make no sense at all.
+bool usable(RenderSpec* spec, int w, int h) {
     const float m = 4.0f * static_cast<float>(std::max(w, h));
-    for (const PointF& p : q.p)
+    Quad& q = spec->quad;
+    float x0 = m, y0 = m, x1 = -m, y1 = -m;
+    for (const PointF& p : q.p) {
         if (!std::isfinite(p.x) || !std::isfinite(p.y) || std::fabs(p.x) > m || std::fabs(p.y) > m) return false;
-    return quad_area(q) >= 4 && quad_is_convex(q);
+        x0 = std::min(x0, p.x);
+        y0 = std::min(y0, p.y);
+        x1 = std::max(x1, p.x);
+        y1 = std::max(y1, p.y);
+    }
+    if (quad_area(q) >= 4 && quad_is_convex(q)) return true;
+    x1 = std::max(x1, x0 + 2);
+    y1 = std::max(y1, y0 + 2);
+    q = {{{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}}};
+    spec->has_sides = false;
+    return true;
 }
 
 double norm3(double x, double y, double z) { return std::sqrt(x * x + y * y + z * z); }
@@ -43,19 +58,61 @@ float sheet_aspect(const Quad& quad, float focal_px, float cx, float cy) {
     return std::isfinite(r) ? static_cast<float>(r) : 0;
 }
 
-PageDims render_dims(int photo_width, int photo_height, int photo_channels, const RenderSpec& spec) {
+namespace {
+
+// Largest distance of a side from the straight line between its ends, as a
+// share of its length.
+float side_bow(const PointF* p) {
+    const PointF a = p[0], b = p[kCurvePoints - 1];
+    const float dx = b.x - a.x, dy = b.y - a.y, l2 = std::max(dx * dx + dy * dy, 1e-6f);
+    float w = 0;
+    for (int i = 1; i + 1 < kCurvePoints; ++i) w = std::max(w, std::fabs((p[i].x - a.x) * dy - (p[i].y - a.y) * dx) / l2);
+    return w;
+}
+
+float side_length(const PointF* p) {
+    float l = 0;
+    for (int i = 1; i < kCurvePoints; ++i) l += std::hypot(p[i].x - p[i - 1].x, p[i].y - p[i - 1].y);
+    return l;
+}
+
+float focal_px(const RenderSpec& spec, int w, int h) {
+    return (spec.focal > 0.2f && spec.focal < 10.0f ? spec.focal : kTypicalFocal) * static_cast<float>(std::max(w, h));
+}
+
+// The flattening of a bent page, empty when the page is flat or its sides
+// cannot be explained as a bent sheet.
+SheetMap bent_sheet(int w, int h, const RenderSpec& spec) {
+    if (!spec.has_quad || !spec.has_sides) return {};
+    float bow = 0;
+    for (const auto& side : spec.sides.p) {
+        for (const PointF& p : side)
+            if (!std::isfinite(p.x) || !std::isfinite(p.y)) return {};
+        bow = std::max(bow, side_bow(side));
+    }
+    if (bow < 0.006f) return {};
+    return flatten_sheet(spec.sides, w, h, focal_px(spec, w, h));
+}
+
+PageDims dims_with(int photo_width, int photo_height, int photo_channels, const RenderSpec& spec, const SheetMap& sheet) {
     PageDims d;
     if (photo_width <= 0 || photo_height <= 0) return d;
     int w = photo_width, h = photo_height;
     if (spec.has_quad) {
-        if (!usable(spec.quad, photo_width, photo_height)) return d;
         const auto dist = [](PointF a, PointF b) { return std::hypot(a.x - b.x, a.y - b.y); };
         const PointF* p = spec.quad.p;
         float fw = std::max(dist(p[0], p[1]), dist(p[3], p[2]));
         float fh = std::max(dist(p[0], p[3]), dist(p[1], p[2]));
-        const float side = static_cast<float>(std::max(photo_width, photo_height));
-        const float focal = (spec.focal > 0.2f && spec.focal < 10.0f ? spec.focal : kTypicalFocal) * side;
-        const float aspect = sheet_aspect(spec.quad, focal, static_cast<float>(photo_width) / 2, static_cast<float>(photo_height) / 2);
+        float aspect;
+        if (!sheet.empty()) {
+            const auto& s = spec.sides.p;
+            fw = std::max({fw, side_length(s[0]), side_length(s[2])});
+            fh = std::max({fh, side_length(s[1]), side_length(s[3])});
+            aspect = static_cast<float>(sheet.aspect);
+        } else {
+            aspect = sheet_aspect(spec.quad, focal_px(spec, photo_width, photo_height), static_cast<float>(photo_width) / 2,
+                                  static_cast<float>(photo_height) / 2);
+        }
         const float seen = fw / std::max(fh, 1.0f);
         // Trust the camera model only while it roughly agrees with what is seen.
         if (aspect > seen * 0.55f && aspect < seen * 1.8f) {
@@ -86,9 +143,21 @@ PageDims render_dims(int photo_width, int photo_height, int photo_channels, cons
     return d;
 }
 
-bool render_page(const ImageView& photo, const RenderSpec& spec, const MutableView& out) {
+}  // namespace
+
+PageDims render_dims(int photo_width, int photo_height, int photo_channels, const RenderSpec& wanted) {
+    if (photo_width <= 0 || photo_height <= 0) return {};
+    RenderSpec spec = wanted;
+    if (spec.has_quad && !usable(&spec, photo_width, photo_height)) return {};
+    return dims_with(photo_width, photo_height, photo_channels, spec, bent_sheet(photo_width, photo_height, spec));
+}
+
+bool render_page(const ImageView& photo, const RenderSpec& wanted, const MutableView& out) {
     if (photo.empty() || out.empty()) return false;
-    const PageDims d = render_dims(photo.width, photo.height, photo.channels, spec);
+    RenderSpec spec = wanted;
+    if (spec.has_quad && !usable(&spec, photo.width, photo.height)) return false;
+    const SheetMap sheet = bent_sheet(photo.width, photo.height, spec);
+    const PageDims d = dims_with(photo.width, photo.height, photo.channels, spec, sheet);
     if (d.width != out.width || d.height != out.height || d.channels != out.channels) return false;
     if (!spec.has_quad && (out.channels == 3 || photo.channels == 1)) {
         rotate_into(photo, spec.turns, out);
@@ -98,7 +167,8 @@ bool render_page(const ImageView& photo, const RenderSpec& spec, const MutableVi
             const float w = static_cast<float>(photo.width), h = static_cast<float>(photo.height);
             q = {{{0, 0}, {w, 0}, {w, h}, {0, h}}};
         }
-        if (!warp_with_mesh(photo, perspective_mesh(q, out.width, out.height, spec.turns), out)) return false;
+        const WarpMesh mesh = sheet.empty() ? perspective_mesh(q, out.width, out.height, spec.turns) : sheet_mesh(sheet, out.width, out.height, spec.turns);
+        if (!warp_with_mesh(photo, mesh, out)) return false;
     }
     filter_in_place(out, spec.filter);
     return true;

@@ -12,6 +12,11 @@ data class PageEdit(
     /** Clockwise quarter turns, normalised to 0..3. */
     val rotation: Int = 0,
     val filter: ScanFilter = ScanFilter.ENHANCE,
+    /**
+     * Curved sides of a bent page, relative like [crop], whose corners they
+     * share. Null for a flat page.
+     */
+    val shape: PageShape? = null,
 ) {
     fun rotatedBy(quarterTurns: Int) = copy(rotation = ((rotation + quarterTurns) % 4 + 4) % 4)
 }
@@ -107,7 +112,8 @@ class ScanDocument(
 
     fun setFilter(ids: Set<String>, filter: ScanFilter) = edit(ids) { it.copy(filter = filter) }
 
-    fun setCrop(id: String, crop: Quad?) = edit(setOf(id)) { it.copy(crop = crop) }
+    /** Sets the page outline. Corners placed by hand make a flat page unless [shape] goes with them. */
+    fun setCrop(id: String, crop: Quad?, shape: PageShape? = null) = edit(setOf(id)) { it.copy(crop = crop, shape = shape) }
 
     /** Reverses page order (useful after scanning a stack back to front). */
     fun reverse() {

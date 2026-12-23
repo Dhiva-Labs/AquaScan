@@ -41,8 +41,27 @@ internal object NativeBridge {
 class NativeScanEngine : ScanEngine {
     override val version: String get() = NativeBridge.version()
 
+    /**
+     * The trained page finder. Without it, or when it fails, pages are found
+     * by the classic edge search.
+     */
+    @Volatile var finder: PageFinder? = null
+
     override fun detect(image: ScanImage): Detection? =
-        NativeBridge.detect(image.pixels, image.width, image.height, image.channels, image.stride)?.toDetection()
+        withFinder({ it.find(image) }) {
+            NativeBridge.detect(image.pixels, image.width, image.height, image.channels, image.stride)?.toDetection()
+        }
+
+    private inline fun withFinder(search: (PageFinder) -> Detection?, classic: () -> Detection?): Detection? {
+        val f = finder ?: return classic()
+        return try {
+            search(f)
+        } catch (_: Exception) {
+            finder = null
+            f.close()
+            classic()
+        }
+    }
 
     /**
      * Detects on a camera frame held in a direct buffer (for example an
@@ -50,7 +69,9 @@ class NativeScanEngine : ScanEngine {
      */
     fun detect(frame: ByteBuffer, width: Int, height: Int, channels: Int, rowStride: Int): Detection? {
         require(frame.isDirect) { "frame must be a direct ByteBuffer" }
-        return NativeBridge.detectBuffer(frame, width, height, channels, rowStride)?.toDetection()
+        return withFinder({ it.find(frame, width, height, channels, rowStride) }) {
+            NativeBridge.detectBuffer(frame, width, height, channels, rowStride)?.toDetection()
+        }
     }
 
     override fun warp(image: ScanImage, quad: Quad, width: Int, height: Int): ScanImage {
@@ -73,14 +94,15 @@ class NativeScanEngine : ScanEngine {
     override fun render(original: ScanImage, edit: PageEdit): ScanImage {
         if (edit.crop == null && edit.rotation == 0 && edit.filter == ScanFilter.ORIGINAL) return original
         val quad = edit.crop?.toPixels(original.width, original.height)?.toArray()
+        val sides = if (quad == null) null else edit.shape?.toPixels(original.width, original.height)?.toArray()
         val size = IntArray(3)
         val rc = NativeScan.renderSize(
-            original.width, original.height, original.channels, quad, edit.rotation, edit.filter.nativeId, 0f, size,
+            original.width, original.height, original.channels, quad, sides, edit.rotation, edit.filter.nativeId, 0f, size,
         )
         if (rc != 0) throw AquaScanException("render failed (code $rc)")
         return output(size[0], size[1], size[2], "render") {
             NativeScan.render(
-                original.pixels, original.width, original.height, original.channels, quad, edit.rotation, edit.filter.nativeId, 0f, it,
+                original.pixels, original.width, original.height, original.channels, quad, sides, edit.rotation, edit.filter.nativeId, 0f, it,
             )
         }
     }

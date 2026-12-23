@@ -50,3 +50,7 @@ signing.properties
 
 # OCR models are fetched by scripts/fetch-ocr-models.py, not committed.
 androidApp/src/main/assets/ocr/
+
+# Training leftovers.
+training/*.so
+training/__pycache__/

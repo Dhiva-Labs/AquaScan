@@ -11,6 +11,7 @@ import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
+import android.util.Log
 import android.util.LruCache
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -19,11 +20,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.dhivalabs.aquascan.core.Detection
 import com.dhivalabs.aquascan.core.NativeScanEngine
 import com.dhivalabs.aquascan.core.Page
 import com.dhivalabs.aquascan.core.PageEdit
+import com.dhivalabs.aquascan.core.PageFinder
 import com.dhivalabs.aquascan.core.PageSize
-import com.dhivalabs.aquascan.core.Quad
 import com.dhivalabs.aquascan.core.ScanDocument
 import com.dhivalabs.aquascan.core.ScanImage
 import com.dhivalabs.aquascan.core.ScanFilter
@@ -36,6 +38,7 @@ import com.dhivalabs.aquascan.data.Ocr
 import com.dhivalabs.aquascan.data.Storage
 import com.dhivalabs.aquascan.data.toBitmap
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
@@ -73,7 +76,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
 
     /**
      * Largest photo that is worked on at full size. Phone photos are 12 to 13
-     * million pixels, often 4096 x 3072; anything above the limit is halved.
+     * million pixels, up to 4208 x 3156; anything above the limit is halved.
      * The app's own memory holds the photo and the finished page at 3 bytes
      * per pixel each, so the limit also follows the memory the phone allows.
      */
@@ -81,8 +84,27 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
         val am = app.getSystemService(ActivityManager::class.java)
         val total = ActivityManager.MemoryInfo().also(am::getMemoryInfo).totalMem
         Images.saveMemory = am.isLowRamDevice || total < 4_500_000_000L
-        val wanted = if (am.isLowRamDevice) 8_000_000L else if (Images.saveMemory) 13_000_000L else 17_000_000L
+        val wanted = if (am.isLowRamDevice) 8_000_000L else if (Images.saveMemory) 13_300_000L else 17_000_000L
         min(wanted, Runtime.getRuntime().maxMemory() / 12)
+    }
+
+    init {
+        // The page finder is optional: without it, pages are found by the classic edge search.
+        viewModelScope.launch(Dispatchers.Default) {
+            val finder = try {
+                PageFinder.load(app.assets.open("models/pagenet.onnx").use { it.readBytes() }).also {
+                    Log.i("AquaScan", "page finder ready: ${it.runtime}, ${it.lastMillis} ms")
+                }
+            } catch (e: Exception) {
+                Log.w("AquaScan", "no page finder", e)
+                null
+            } catch (e: LinkageError) {
+                Log.w("AquaScan", "no page finder", e)
+                null
+            }
+            engine.finder = finder
+            if (!isActive) finder?.close()  // the app was left meanwhile
+        }
     }
 
     var screen by mutableStateOf<Screen>(Screen.Library)
@@ -327,11 +349,9 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Relative page outline of an original, or null when none is visible. */
-    fun detectCrop(file: File): Quad? {
-        val d = Images.decode(file, 1_000_000L, engine) ?: return null
-        return engine.detect(d.image)?.quad?.toRelative(d.image.width, d.image.height)
-    }
+    /** The page in an original, in relative coordinates, or null when none is visible. */
+    fun findPage(file: File): Detection? =
+        Images.decode(file, 1_000_000L, engine)?.image?.let { engine.detect(it)?.toCrop(it.width, it.height) }
 
     /**
      * The automatic edit for a new photo: page outline, and the quarter turns
@@ -341,12 +361,12 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
         val filter = settings.defaultFilter
         val d = Images.decode(file, 1_000_000L, engine) ?: return PageEdit(filter = filter)
         val img = d.image
-        val crop = engine.detect(img)?.quad?.toRelative(img.width, img.height)
+        val found = engine.detect(img)?.toCrop(img.width, img.height)?.takeUnless { it.fillsPhoto }
         val turns = if (!settings.autoRotate) 0 else runCatching {
-            val page = crop?.let { engine.warp(img, it.toPixels(img.width, img.height)) } ?: img
+            val page = found?.let { engine.warp(img, it.quad.toPixels(img.width, img.height)) } ?: img
             ocr.orientation()?.correction(page) ?: 0
         }.getOrDefault(0)
-        return PageEdit(crop = crop, rotation = turns, filter = filter)
+        return PageEdit(crop = found?.quad, rotation = turns, filter = filter, shape = found?.shape)
     }
 
     /** Gives memory back while the app is in the background; pictures are redrawn when needed. */
@@ -367,6 +387,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
     override fun onCleared() {
         getApplication<Application>().unregisterComponentCallbacks(memory)
         ocr.releaseOrientation()
+        engine.finder?.close()
         super.onCleared()
     }
 
@@ -458,11 +479,14 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
         }?.also { bases.put(k, it) }
     }
 
+    /** A finished page for the screen; null instead of closing the app when it cannot be drawn. */
+    private fun draw(img: ScanImage, edit: PageEdit): Bitmap? = runCatching { engine.render(img, edit).toBitmap() }.getOrNull()
+
     suspend fun thumbnail(p: Page): Bitmap? = withContext(Dispatchers.Default) {
         thumbs.get(thumbKey(p))?.let { return@withContext it }
         renderSlots.withPermit {
             val img = base(p.sourceKey, 600_000L) ?: return@withPermit null
-            val bmp = engine.render(img, p.edit).toBitmap()
+            val bmp = draw(img, p.edit) ?: return@withPermit null
             thumbs.put(thumbKey(p), bmp)
             synchronized(lastShown) { lastShown[p.id] = bmp }
             bmp
@@ -480,7 +504,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
         previews.get(thumbKey(p))?.let { return@withContext it }
         renderSlots.withPermit {
             val img = base(p.sourceKey, 2_400_000L) ?: return@withPermit null
-            engine.render(img, p.edit).toBitmap().also { previews.put(thumbKey(p), it) }
+            draw(img, p.edit)?.also { previews.put(thumbKey(p), it) }
         }
     }
 
@@ -491,7 +515,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
         thumbs.get(key)?.let { return@withContext it }
         renderSlots.withPermit {
             val img = base(p.sourceKey, 160_000L) ?: return@withPermit null
-            engine.render(img, edit).toBitmap().also { thumbs.put(key, it) }
+            draw(img, edit)?.also { thumbs.put(key, it) }
         }
     }
 

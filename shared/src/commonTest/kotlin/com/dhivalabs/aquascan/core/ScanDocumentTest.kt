@@ -4,6 +4,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 class ScanDocumentTest {
@@ -29,6 +30,64 @@ class ScanDocumentTest {
         assertEquals("p2,p5,p1,p3,p4,p6", d.ids())
         d.moveAll(setOf("p2", "p5"), 4)
         assertEquals("p1,p3,p4,p6,p2,p5", d.ids())
+    }
+
+    // A page whose top and bottom sag by `bow`.
+    private fun bentShape(bow: Float): PageShape {
+        fun side(a: Point, b: Point, bow: Float) = List(PageShape.POINTS) {
+            val t = it / (PageShape.POINTS - 1f)
+            Point(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t + 4 * bow * t * (1 - t))
+        }
+        val c = listOf(Point(0.1f, 0.2f), Point(0.9f, 0.2f), Point(0.9f, 0.8f), Point(0.1f, 0.8f))
+        return PageShape(side(c[0], c[1], bow) + side(c[1], c[2], 0f) + side(c[3], c[2], bow) + side(c[0], c[3], 0f))
+    }
+
+    @Test
+    fun shapeBelongsToItsCrop() {
+        val d = doc(1)
+        val shape = bentShape(0.05f)
+        d.setCrop("p1", shape.quad, shape)
+        assertEquals(bentShape(0.05f), d.page("p1").edit.shape)  // compared by value
+        assertFalse(d.page("p1").edit == PageEdit(crop = shape.quad))
+        d.setCrop("p1", shape.quad, null)
+        assertEquals(null, d.page("p1").edit.shape)
+        assertTrue(d.undo())
+        assertEquals(shape, d.page("p1").edit.shape)
+    }
+
+    @Test
+    fun tighteningKeepsTheShapeOnItsCorners() {
+        val shape = bentShape(0.05f)
+        val d = Detection(shape.quad, 1f, shape).tightened()
+        assertEquals(d.quad, assertNotNull(d.shape).quad)
+        assertEquals(0.102f, d.quad.topLeft.x, 1e-5f)
+        assertEquals(0.2015f, d.quad.topLeft.y, 1e-5f)
+        assertEquals(0.898f, d.quad.bottomRight.x, 1e-5f)
+    }
+
+    @Test
+    fun draggingACornerOfABentPageKeepsItsBend() {
+        val shape = bentShape(0.05f)
+        for (i in 0 until 4) {
+            val p = Point(0.5f, 0.45f)
+            val moved = shape.withCorner(i, p)
+            assertEquals(shape.quad.withCorner(i, p), moved.quad)
+            // The sides still meet at the corners.
+            val n = PageShape.POINTS
+            val s = moved.points
+            assertEquals(s[0], s[3 * n])
+            assertEquals(s[n - 1], s[n])
+            assertEquals(s[2 * n - 1], s[3 * n - 1])
+            assertEquals(s[2 * n], s[4 * n - 1])
+            // The middle of a side that ends there moves half as far as the corner.
+            val from = shape.quad.corners[i]
+            val side = if (i < 2) 0 else 2
+            val mid = shape.points[side * n + n / 2]
+            assertEquals(mid.x + (p.x - from.x) / 2, s[side * n + n / 2].x, 1e-5f)
+            assertEquals(mid.y + (p.y - from.y) / 2, s[side * n + n / 2].y, 1e-5f)
+        }
+        assertEquals(4 * PageShape.POINTS, shape.outline.size)
+        assertEquals(shape.quad.bottomRight, shape.outline[2 * PageShape.POINTS])
     }
 
     @Test

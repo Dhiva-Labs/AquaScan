@@ -138,6 +138,12 @@ class Walk:
 
         # The emulator's camera shows a room; the camera permission was given by "install -g".
         self.tap("Scan")
+        # The button is there before the camera is, and a photo taken that early fails.
+        end = time.time() + 60
+        while self.package not in adb("shell", "dumpsys media.camera", ok=False).partition("Active Camera Clients")[2].partition("Allowed user IDs")[0]:
+            if time.time() > end:
+                raise Failed("the camera does not open")
+            time.sleep(1)
         self.tap("Capture", 60)
         self.tap(r"Done \(1\)|Review 1 page", 60)
         self.see("Save PDF", 60)

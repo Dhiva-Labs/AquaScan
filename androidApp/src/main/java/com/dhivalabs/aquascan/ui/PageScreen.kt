@@ -152,7 +152,7 @@ fun PageScreen(vm: ScanViewModel, pageId: String) {
 /** A small live preview of one look, so choosing a filter is seeing it. */
 @Composable
 private fun FilterSwatch(vm: ScanViewModel, page: Page, filter: ScanFilter, selected: Boolean, onClick: () -> Unit) {
-    val sample by produceState<android.graphics.Bitmap?>(null, page.sourceKey, page.edit.crop, page.edit.rotation, filter) {
+    val sample by produceState<android.graphics.Bitmap?>(null, page.sourceKey, page.edit.crop, page.edit.shape, page.edit.rotation, filter) {
         value = vm.filterSample(page, filter)
     }
     val border by animateColorAsState(

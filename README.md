@@ -87,7 +87,7 @@ Filters: `original`, `gray`, `bw`, `enhance`, `lighten`. Page sizes: `a4`, `lett
 
 ## Known limits
 
-- Page edges with very little contrast against the table (about 12 grey levels or less) are not found yet. A small learned edge model is planned for this.
+- Pages on a very cluttered desk, and pages whose dark pictures reach the edge of the paper, are sometimes outlined wrongly. The corners can be dragged by hand.
 - Text recognition works for printed English, Tamil and Hindi. Handwriting and other languages are not supported yet.
 
 ## Roadmap

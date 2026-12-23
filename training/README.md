@@ -29,3 +29,26 @@ python export.py RUN/last.pt pagenet.onnx             # write the model file
 ```
 
 `python gen.py DATA 1` draws a sheet of examples to `sheet.jpg`.
+
+`python evaluate.py pagenet.onnx PHOTOS` compares the network with the classic
+edge search on real photos with known corners (see the top of the script).
+
+## The model in the app
+
+`androidApp/src/main/assets/models/pagenet.onnx` (about 2 MB, 538,000 weights)
+was made with the steps above. A test compares it with this table, so that the
+two change together.
+
+| | |
+| --- | --- |
+| SHA-256 | `76d7d18ced309bfa8dcf7ac5df92b233759d366a267f9eb0fb57d02ae3cd89be` |
+| Photos | 50,000 generated ones |
+| Steps | 17,500 |
+
+Results on photos that were never used for training, found with an overlap of
+more than one half:
+
+| Real photos | Classic search | This model |
+| --- | --- | --- |
+| SmartDoc 2015, 300 frames of video on five desks | 24% | 91% |
+| UVDoc benchmark, 50 bent and folded sheets | 64% | 94% |

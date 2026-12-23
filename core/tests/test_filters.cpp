@@ -49,6 +49,17 @@ TEST(lighten_removes_shadow) {
     CHECK(out.channels == 3);
 }
 
+TEST(lighting_correction_leaves_no_seam) {
+    // Paper in a shadow that gets darker towards the left.
+    aq::Image img(2000, 1400, 1);
+    for (int y = 0; y < img.height; ++y)
+        for (int x = 0; x < img.width; ++x) img.at(x, y) = static_cast<uint8_t>(std::min(230, 50 + x * 2 / 3));
+    aq::filter_in_place(img, aq::Filter::Grayscale);
+    int step = 0;
+    for (int x = 1; x < img.width; ++x) step = std::max(step, std::abs(img.at(x, 700) - img.at(x - 1, 700)));
+    CHECK(step <= 5);
+}
+
 TEST(black_white_is_binary_and_keeps_text) {
     const aq::Image src = shadowed_page(false);
     const aq::Image bw = aq::apply_filter(src, aq::Filter::BlackWhite);

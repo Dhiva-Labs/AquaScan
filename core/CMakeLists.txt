@@ -25,6 +25,8 @@ add_library(aquascan
   src/geometry.cpp
   src/warp.cpp
   src/render.cpp
+  src/curve.cpp
+  src/pagenet.cpp
   src/detect.cpp
   src/pdf.cpp
   src/jpeg.cpp
@@ -97,6 +99,7 @@ if(AQ_BUILD_TESTS)
     tests/test_jpeg.cpp
     tests/test_capi.cpp
     tests/test_render.cpp
+    tests/test_pagenet.cpp
   )
   target_include_directories(aq_tests PRIVATE src)
   target_link_libraries(aq_tests PRIVATE aquascan)
