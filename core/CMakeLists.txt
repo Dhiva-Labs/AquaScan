@@ -38,7 +38,7 @@ set_target_properties(aquascan PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILIT
 
 # Pixel loops are most of the work: Android's release builds default to -O2.
 if(NOT MSVC)
-  target_compile_options(aquascan PRIVATE $<$<CONFIG:Release,RelWithDebInfo>:-O3>)
+  target_compile_options(aquascan PRIVATE $<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>:-O3>)
 endif()
 
 if(MSVC)

@@ -36,8 +36,11 @@ here=(-- . ':!scripts/check-secrets.sh')
 # fails stops the script. Names come as they are (not "F\303\274hrerschein.jpg"),
 # and -m also shows what a merge adds.
 git=(git -c core.quotePath=false)
+# A branch without commits has nothing to look at yet.
+history=(HEAD)
+git rev-parse -q --verify HEAD >/dev/null || history=(--all --max-count=0)
 all=$(
-  "${git[@]}" log HEAD -m --no-renames --format= --numstat &&
+  "${git[@]}" log "${history[@]}" -m --no-renames --format= --numstat &&
   "${git[@]}" diff --cached --no-renames --numstat
 )
 # In numstat, binary files have "-" instead of a number of lines.
@@ -53,7 +56,7 @@ if [ -n "$found" ]; then
   bad=1
 fi
 
-commits=$("${git[@]}" log HEAD -m --text --format=%H -G"$content" --extended-regexp "${here[@]}")
+commits=$("${git[@]}" log "${history[@]}" -m --text --format=%H -G"$content" --extended-regexp "${here[@]}")
 commits=$(sort -u <<<"$commits" | grep -vxF "$reviewed" | grep . || true)
 if [ -n "$commits" ]; then
   echo "Commits that add or remove something that looks like a secret:"
@@ -67,5 +70,9 @@ if [ -n "$staged" ]; then
   bad=1
 fi
 
-[ "$bad" = 0 ] && echo "No secrets, photos or documents found."
+if [ "$bad" = 0 ]; then
+  echo "No secrets, photos or documents found."
+else
+  echo "If this is in a commit that was never pushed: git reset --soft HEAD~1, git restore --staged FILE, and commit again."
+fi
 exit "$bad"

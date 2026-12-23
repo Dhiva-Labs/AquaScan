@@ -173,13 +173,13 @@ def main() -> None:
     time.sleep(2)
     check("a shared document is the original, byte for byte", content(f"documents/{OLD_DATE * 1000}/Old.pdf") == old)
     if new:
-        pdf = content(f"documents/{saved("files/documents/" + new)}/" + new.replace(" ", "%20"))
+        pdf = content(f"documents/{saved('files/documents/' + new)}/" + new.replace(" ", "%20"))
         check("the new PDF is complete", pdf.startswith(b"%PDF-1.7") and pdf.rstrip().endswith(b"%%EOF"), pdf[:40])
         check("it does not carry its title", b"/Title" not in pdf)
     key = "vault/" + (keys[0] if keys else "x")
     for what, path in (
         ("a key", key),
-        ("a key as a document", f"documents/{saved("files/" + key) if keys else 0}/..%2F{key.replace('/', '%2F')}"),
+        ("a key as a document", f"documents/{saved('files/' + key) if keys else 0}/..%2F{key.replace('/', '%2F')}"),
         ("a document saved at another time", f"documents/{OLD_DATE * 1000 + 1}/Old.pdf"),
         ("a missing document", f"documents/{OLD_DATE * 1000}/missing.pdf"),
     ):

@@ -70,10 +70,8 @@ jobs:
           status=0
           for flavor in offline cloud; do
             for type in debug beta release; do
-              variant="$flavor${type^}"
               kind=release; [ "$type" = debug ] && kind=debug
-              manifest=$(find androidApp/build/intermediates -path "*/$variant/*" -name AndroidManifest.xml | grep /merged_manifest/ | head -1)
-              python3 scripts/check-apk.py "$flavor" "$kind" "$manifest" androidApp/build/outputs/apk/"$flavor/$type"/*.apk || status=1
+              python3 scripts/check-apk.py "$flavor" "$kind" androidApp/build/outputs/apk/"$flavor/$type"/*.apk || status=1
             done
           done
           exit $status

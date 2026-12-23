@@ -4,7 +4,7 @@ The Android app comes in two builds from the same code:
 
 | Build | Network | Where it ships |
 | --- | --- | --- |
-| `offline` | None. The merged manifest has no `INTERNET` permission (CI checks it). | F-Droid, and the default build |
+| `offline` | None. The app has no `INTERNET` permission (CI checks it in the finished APK). | F-Droid, and the default build |
 | `cloud` | `INTERNET`, used only for Google sign-in and Drive upload after you connect | Google Play, test APKs |
 
 Cloud code lives in `androidApp/src/cloud`; the offline build gets a stub

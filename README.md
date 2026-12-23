@@ -53,20 +53,20 @@ Kotlin module (builds the native core and runs the JVM tests against it):
 ```
 
 Android app (needs the Android SDK). The text recognition models are not in the repository; fetch
-them once, or the app is built without text recognition and beta and release builds stop:
+them once, with Python 3.11, or the app is built without text recognition and beta and release builds stop.
+`assembleOfflineBeta` makes an optimised app with test keys, `assembleOfflineRelease` one for a store:
 
 ```sh
-pip install --require-hashes --only-binary :all: -r scripts/ocr-requirements.txt   # Python 3.11
+pip install --require-hashes --only-binary :all: -r scripts/ocr-requirements.txt
 python scripts/fetch-ocr-models.py
-./gradlew :androidApp:assembleOfflineBeta     # optimised, with test keys; assembleOfflineRelease for a store
+./gradlew :androidApp:assembleOfflineBeta
 ```
 
-Before you give an APK to anyone, let the script check that it holds only what it should, as CI does:
+Before you give an APK to anyone, let the script check that it holds only what it should, as CI does.
+It needs Python 3 and `readelf`, which is part of binutils:
 
 ```sh
-python3 scripts/check-apk.py offline release \
-  "$(find androidApp/build/intermediates -path '*/merged_manifest/offlineBeta/*' -name AndroidManifest.xml)" \
-  androidApp/build/outputs/apk/offline/beta/*.apk
+python3 scripts/check-apk.py offline release androidApp/build/outputs/apk/offline/beta/*.apk
 ```
 
 Test photos hold personal data. `ln -s ../../scripts/check-secrets.sh .git/hooks/pre-commit` keeps

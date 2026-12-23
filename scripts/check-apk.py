@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Checks that a built APK keeps AquaScan's privacy and security promises.
 
-    ./scripts/check-apk.py offline|cloud debug|release merged/AndroidManifest.xml app.apk
+    ./scripts/check-apk.py offline|cloud debug|release app.apk
 
 - The permissions are exactly the expected ones (no internet in the offline build).
 - No component is present, or reachable from other apps, that we did not choose,
@@ -17,7 +17,7 @@
 - Nothing else is packed: no photo, no key, no file nobody expects. The text
   recognition models are there.
 
-Needs readelf (binutils).
+Everything is read from the APK itself. Needs readelf (binutils).
 """
 import re
 import struct
@@ -33,6 +33,17 @@ APP = "com.dhivalabs.aquascan"
 PERMISSIONS = {
     "offline": {"android.permission.CAMERA"},
     "cloud": {"android.permission.CAMERA", "android.permission.INTERNET"},
+}
+# Android finds the attributes of a manifest by these numbers, not by their names.
+ATTRIBUTES = {
+    0x01010003: "name",
+    0x01010006: "permission",
+    0x0101000F: "debuggable",
+    0x01010010: "exported",
+    0x01010280: "allowBackup",
+    0x010104EC: "usesCleartextTraffic",
+    0x01010527: "networkSecurityConfig",
+    0x0101063E: "dataExtractionRules",
 }
 # Name -> may other apps reach it?
 COMPONENTS = {
@@ -106,8 +117,54 @@ def expect(ok, message):
         errors.append(message)
 
 
+def strings(xml, start):
+    """The texts of the string pool at [start] of a compiled XML file."""
+    count, _, flags, first = struct.unpack_from("<4I", xml, start + 8)
+    for offset in struct.unpack_from(f"<{count}I", xml, start + 28):
+        at = start + first + offset
+        if flags & 0x100:  # UTF-8: the length in characters, the length in bytes, the text
+            for _ in range(2):
+                size, at = xml[at], at + 1
+                if size & 0x80:
+                    size, at = (size & 0x7F) << 8 | xml[at], at + 1
+            yield xml[at : at + size].decode()
+        else:
+            size, at = struct.unpack_from("<H", xml, at)[0], at + 2
+            if size & 0x8000:
+                size, at = (size & 0x7FFF) << 16 | struct.unpack_from("<H", xml, at)[0], at + 2
+            yield xml[at : at + 2 * size].decode("utf-16-le")
+
+
+def read_manifest(path):
+    """The manifest inside an APK, which the build tools have compiled."""
+    with zipfile.ZipFile(path) as apk:
+        xml = apk.read("AndroidManifest.xml")
+    kind, at, size = struct.unpack_from("<HHI", xml)
+    if kind != 3 or size != len(xml):
+        sys.exit(f"{path}: the manifest cannot be read")
+    texts, ids, tree = [], (), ET.TreeBuilder()
+    while at < size:
+        kind, header, length = struct.unpack_from("<HHI", xml, at)
+        if kind == 0x0001:
+            texts = list(strings(xml, at))
+        elif kind == 0x0180:
+            ids = struct.unpack_from(f"<{(length - header) // 4}I", xml, at + header)
+        elif kind == 0x0102:
+            tag, start, step, count = struct.unpack_from("<IHHH", xml, at + header + 4)
+            attributes = {}
+            for i in range(count):
+                _, name, _, _, _, form, value = struct.unpack_from("<IIIHBBI", xml, at + header + start + i * step)
+                name = A + ATTRIBUTES[ids[name]] if name < len(ids) and ids[name] in ATTRIBUTES else texts[name]
+                attributes[name] = texts[value] if form == 0x03 else str(value != 0).lower() if form == 0x12 else f"{value:#x}"
+            tree.start(texts[tag], attributes)
+        elif kind == 0x0103:
+            tree.end(texts[struct.unpack_from("<I", xml, at + header + 4)[0]])
+        at += length
+    return tree.close()
+
+
 def check_manifest(path, flavor, release):
-    root = ET.parse(path).getroot()
+    root = read_manifest(path)
     package = root.get("package")
     used = {e.get(A + "name") for tag in ("uses-permission", "uses-permission-sdk-23") for e in root.findall(tag)}
     # AndroidX adds this one for its own broadcasts; only this app can hold it.
@@ -118,7 +175,7 @@ def check_manifest(path, flavor, release):
     expect(app.get(A + "name") == f"{APP}.AquaScanApp", f"the application class is {app.get(A + 'name')}")
     expect(app.get(A + "allowBackup") == "false", "allowBackup is not false")
     # On some phones allowBackup does not stop a transfer to a new phone, but these rules do.
-    expect(app.get(A + "dataExtractionRules") == "@xml/data_extraction_rules", "dataExtractionRules is not set")
+    expect(app.get(A + "dataExtractionRules") is not None, "dataExtractionRules is not set")
     expect(app.get(A + "usesCleartextTraffic") == "false", "usesCleartextTraffic is not false")
     # It would override usesCleartextTraffic.
     expect(app.get(A + "networkSecurityConfig") is None, "a network security config is set")
@@ -213,10 +270,10 @@ def check_native(path):
 
 
 def main():
-    if len(sys.argv) != 5 or sys.argv[1] not in PERMISSIONS or sys.argv[2] not in ("debug", "release"):
+    if len(sys.argv) != 4 or sys.argv[1] not in PERMISSIONS or sys.argv[2] not in ("debug", "release"):
         sys.exit(__doc__)
-    flavor, kind, manifest, apk = sys.argv[1:]
-    check_manifest(manifest, flavor, kind == "release")
+    flavor, kind, apk = sys.argv[1:]
+    check_manifest(apk, flavor, kind == "release")
     check_contents(apk, kind == "release")
     libs = check_native(apk)
     for e in errors:
