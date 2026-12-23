@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -31,6 +32,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.dhivalabs.aquascan.R
 
@@ -48,6 +51,7 @@ private fun DriveDialog(sync: DriveSync, close: () -> Unit) {
     val auto by sync.autoUpload.collectAsState()
     val error by sync.lastError.collectAsState()
     val signingIn by sync.signingIn.collectAsState()
+    val signingOut by sync.signingOut.collectAsState()
     val states by sync.states.collectAsState()
     var ownClient by remember { mutableStateOf(!sync.auth.hasClient) }
     var clientId by remember { mutableStateOf(if (sync.auth.usesOwnClient) sync.auth.clientId else "") }
@@ -60,25 +64,35 @@ private fun DriveDialog(sync: DriveSync, close: () -> Unit) {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (!connected) {
                     Text(stringResource(R.string.drive_intro))
+                    AutoUpload(auto, sync::setAutoUpload)
                     if (signingIn) {
                         Text(stringResource(R.string.drive_waiting))
                         LinearProgressIndicator(Modifier.fillMaxWidth())
-                    }
-                    if (ownClient) {
+                    } else if (ownClient) {
                         Text(
                             stringResource(if (sync.auth.hasClient) R.string.drive_own_client_hint else R.string.drive_no_client),
                             style = MaterialTheme.typography.bodySmall,
                         )
                         OutlinedTextField(clientId, { clientId = it }, label = { Text(stringResource(R.string.drive_client_id)) }, singleLine = true)
-                        OutlinedTextField(clientSecret, { clientSecret = it }, label = { Text(stringResource(R.string.drive_client_secret)) }, singleLine = true)
+                        OutlinedTextField(
+                            clientSecret, { clientSecret = it },
+                            label = { Text(stringResource(R.string.drive_client_secret)) },
+                            supportingText = if (sync.auth.usesOwnClient) ({ Text(stringResource(R.string.drive_client_secret_kept)) }) else null,
+                            singleLine = true,
+                            // Not shown on screen, and not learned by the keyboard.
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        )
+                        if (sync.auth.hasBuiltInClient) {
+                            TextButton(onClick = { sync.auth.useBuiltInClient(); clientId = ""; clientSecret = ""; ownClient = false }) {
+                                Text(stringResource(R.string.drive_use_built_in_client))
+                            }
+                        }
                     } else {
                         TextButton(onClick = { ownClient = true }) { Text(stringResource(R.string.drive_use_own_client)) }
                     }
                 } else {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(stringResource(R.string.drive_auto_upload), Modifier.weight(1f))
-                        Switch(checked = auto, onCheckedChange = { sync.setAutoUpload(it) })
-                    }
+                    AutoUpload(auto, sync::setAutoUpload)
                     val done = states.values.count { it == UploadState.Uploaded }
                     val waiting = states.values.count { it == UploadState.Queued || it == UploadState.Uploading }
                     val failed = states.values.count { it == UploadState.Failed }
@@ -93,14 +107,16 @@ private fun DriveDialog(sync: DriveSync, close: () -> Unit) {
         confirmButton = {
             if (!connected) {
                 Button(
-                    enabled = !signingIn && (if (ownClient) clientId.isNotBlank() else sync.auth.hasClient),
+                    enabled = !signingIn && !signingOut && (if (ownClient) clientId.isNotBlank() else sync.auth.hasClient),
                     onClick = {
-                        if (ownClient && clientId.isNotBlank()) sync.setOwnClient(clientId, clientSecret)
-                        sync.connect { url ->
+                        val own = (clientId to clientSecret).takeIf { ownClient && clientId.isNotBlank() }
+                        sync.connect(own) { url ->
                             try {
                                 ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                true
                             } catch (_: ActivityNotFoundException) {
                                 Toast.makeText(ctx, R.string.drive_no_browser, Toast.LENGTH_LONG).show()
+                                false
                             }
                         }
                     },
@@ -113,18 +129,27 @@ private fun DriveDialog(sync: DriveSync, close: () -> Unit) {
             if (connected) {
                 TextButton(onClick = { sync.disconnect() }) { Text(stringResource(R.string.drive_disconnect)) }
             } else {
-                TextButton(onClick = close) { Text(stringResource(R.string.cancel)) }
+                // While signing in, this stops it; the dialog stays open for another try.
+                TextButton(onClick = { if (signingIn) sync.cancelSignIn() else close() }) { Text(stringResource(R.string.cancel)) }
             }
         },
     )
 }
 
+@Composable
+private fun AutoUpload(on: Boolean, change: (Boolean) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(stringResource(R.string.drive_auto_upload), Modifier.weight(1f))
+        Switch(checked = on, onCheckedChange = change)
+    }
+}
+
 /** Short label for a document row, or null when it has no upload record. */
 @Composable
-internal fun uploadLabel(state: UploadState?): String? = when (state) {
-    UploadState.Queued -> stringResource(R.string.drive_state_queued)
+internal fun uploadLabel(state: UploadState?, error: String? = null, connected: Boolean = true): String? = when (state) {
+    UploadState.Queued -> stringResource(if (connected) R.string.drive_state_queued else R.string.drive_state_connect)
     UploadState.Uploading -> stringResource(R.string.drive_state_uploading)
     UploadState.Uploaded -> stringResource(R.string.drive_state_uploaded)
-    UploadState.Failed -> stringResource(R.string.drive_state_failed)
+    UploadState.Failed -> error?.let { stringResource(R.string.drive_state_failed_why, it) } ?: stringResource(R.string.drive_state_failed)
     null -> null
 }

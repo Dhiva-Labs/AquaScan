@@ -48,6 +48,8 @@ class KeystoreBox(private val prefix: String) : KeyWrapper {
         return c.doFinal(wrapped, IV, wrapped.size - IV)
     }
 
+    override fun delete(id: String) = KeyStore.getInstance(PROVIDER).apply { load(null) }.deleteEntry(prefix + id)
+
     private companion object {
         const val PROVIDER = "AndroidKeyStore"
         const val CIPHER = "AES/GCM/NoPadding"

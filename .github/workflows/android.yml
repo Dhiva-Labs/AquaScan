@@ -7,6 +7,11 @@ on:
 permissions:
   contents: read
 
+# A new push makes the checks of the one before it pointless. On main every commit is checked.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -53,13 +58,13 @@ jobs:
         with:
           name: shared-test-output
           path: shared/build/test-output/
-      - name: Build Android app (offline and cloud builds)
+      - name: Build Android app (offline and cloud builds) and test the Drive upload
         env:
           # Google OAuth "Desktop app" client for Drive upload (cloud build).
           # Empty on forks: the app then asks users for their own client.
           AQUASCAN_GOOGLE_CLIENT_ID: ${{ secrets.AQUASCAN_GOOGLE_CLIENT_ID }}
           AQUASCAN_GOOGLE_CLIENT_SECRET: ${{ secrets.AQUASCAN_GOOGLE_CLIENT_SECRET }}
-        run: ./gradlew --stacktrace :androidApp:assembleDebug :androidApp:assembleRelease :androidApp:assembleBeta
+        run: ./gradlew --stacktrace :androidApp:assembleDebug :androidApp:assembleRelease :androidApp:assembleBeta :androidApp:testCloudDebugUnitTest
       - name: Check permissions, components, telemetry and native hardening
         run: |
           status=0

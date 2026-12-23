@@ -136,6 +136,7 @@
     <string name="action_copy">Copy</string>
     <string name="action_save_txt">Save .txt</string>
     <string name="copied">Copied.</string>
+    <string name="text_too_long">The text is too long for that. Use Save .txt instead.</string>
     <string name="save_failed">Could not save.</string>
 
     <!-- Settings -->

@@ -150,7 +150,7 @@ interface DocumentSource : AutoCloseable {
             val raf = RandomAccessFile(file, "r")
             try {
                 val magic = ByteArray(SealedFormat.MAGIC.size)
-                val sealed = raf.length() >= SealedFormat.HEADER &&
+                val sealed = raf.length() >= magic.size &&
                     raf.readFully(magic).let { magic.contentEquals(SealedFormat.MAGIC) }
                 return if (sealed) SealedSource(raf, keys) else PlainSource(raf)
             } catch (t: Throwable) {
@@ -192,6 +192,7 @@ private class SealedSource(private val raf: RandomAccessFile, keys: KeySource) :
     private var cached = ByteArray(0)
 
     init {
+        if (raf.length() < SealedFormat.HEADER) throw DamagedFileException()
         raf.seek(0)
         raf.readFully(header)
         val id = header.copyOfRange(4, 4 + SealedFormat.ID)

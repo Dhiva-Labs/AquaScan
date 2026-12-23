@@ -3,7 +3,9 @@ package com.dhivalabs.aquascan.ui
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
+import android.os.PersistableBundle
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -61,14 +63,16 @@ fun TextScreen(vm: ScanViewModel) {
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Button(onClick = {
-                        val cm = ctx.getSystemService(ClipboardManager::class.java)
-                        cm.setPrimaryClip(ClipData.newPlainText(ctx.getString(R.string.text_title), vm.recognizedText))
-                        Toast.makeText(ctx, R.string.copied, Toast.LENGTH_SHORT).show()
+                        val clip = ClipData.newPlainText(ctx.getString(R.string.text_title), vm.recognizedText)
+                        // Keeps the text out of the clipboard preview Android shows on top of the app.
+                        clip.description.extras = PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
+                        val ok = ctx.tryText { ctx.getSystemService(ClipboardManager::class.java).setPrimaryClip(clip) }
+                        if (ok) Toast.makeText(ctx, R.string.copied, Toast.LENGTH_SHORT).show()
                     }, enabled = vm.recognizedText.isNotEmpty()) { Text(stringResource(R.string.action_copy)) }
                     OutlinedButton(onClick = {
                         val send = Intent(Intent.ACTION_SEND).setType("text/plain")
                             .putExtra(Intent.EXTRA_TEXT, vm.recognizedText)
-                        ctx.startActivity(Intent.createChooser(send, null))
+                        ctx.tryText { ctx.startActivity(Intent.createChooser(send, null)) }
                     }, enabled = vm.recognizedText.isNotEmpty()) { Text(stringResource(R.string.action_share)) }
                     OutlinedButton(onClick = { saveTxt.launch(vm.document.title + ".txt") }, enabled = vm.recognizedText.isNotEmpty()) {
                         Text(stringResource(R.string.action_save_txt))
@@ -101,6 +105,15 @@ fun TextScreen(vm: ScanViewModel) {
             )
         }
     }
+}
+
+/** Android refuses to pass on very long texts (hundreds of pages): points to "Save .txt" then. */
+private inline fun Context.tryText(action: () -> Unit): Boolean = try {
+    action()
+    true
+} catch (_: RuntimeException) {
+    Toast.makeText(this, R.string.text_too_long, Toast.LENGTH_LONG).show()
+    false
 }
 
 /** Picks the OCR language; with [rereadOnChange] the pages are read again in the new language. */

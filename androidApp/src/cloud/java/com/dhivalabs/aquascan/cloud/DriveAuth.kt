@@ -2,18 +2,37 @@
 package com.dhivalabs.aquascan.cloud
 
 import android.content.SharedPreferences
-import android.net.Uri
-import android.util.Base64
-import com.dhivalabs.aquascan.BuildConfig
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.IOException
+import java.io.InputStream
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.net.Socket
 import java.net.SocketTimeoutException
+import java.net.URLDecoder
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.Base64
+
+/** The OAuth client built into this app; both empty when there is none. */
+internal class OAuthClient(val id: String, val secret: String)
+
+/** Encrypts text for the preferences. */
+internal interface TextSealer {
+    fun seal(plain: String): String
+
+    /** Null when it can never be opened again; a [TransientException] when it may open later. */
+    fun open(sealed: String): String?
+}
+
+/** The result of a sign-in, not in use until [DriveAuth.accept]. */
+internal class Tokens(val refresh: String, val access: String, val expiresAt: Long)
 
 /**
  * Google sign-in for an installed app, the same way CloudDrop does it:
@@ -21,34 +40,147 @@ import java.security.SecureRandom
  * Play Services and no Google libraries. The only scope is drive.file, so
  * AquaScan can see the files it uploaded and nothing else in the Drive.
  */
-internal class DriveAuth(private val prefs: SharedPreferences) {
+internal class DriveAuth(
+    private val prefs: SharedPreferences,
+    private val builtIn: OAuthClient,
+    private val sealer: TextSealer = SecretBox,
+    private val google: Google = Google(),
+) {
     companion object {
         const val SCOPE = "https://www.googleapis.com/auth/drive.file"
-        const val AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
-        const val TOKEN_URL = "https://oauth2.googleapis.com/token"
-        const val REVOKE_URL = "https://oauth2.googleapis.com/revoke"
-        private const val SIGN_IN_TIMEOUT_MS = 5 * 60 * 1000
         const val RETURN_URI = "com.dhivalabs.aquascan://drive-connected"
+        private const val SIGN_IN_TIMEOUT_MS = 5 * 60 * 1000L
+
+        /** Google's codes are good for about 10 minutes. */
+        private const val EXCHANGE_TIMEOUT_MS = 5 * 60 * 1000L
+
+        /** A browser sends its request at once; a socket that stays silent is one it opened ahead of need. */
+        private const val REQUEST_TIMEOUT_MS = 2_000
+        private const val MAX_REQUEST_LINE = 8 * 1024
     }
 
-    /** The OAuth client: the user's own if they entered one, else the one built in. */
-    val clientId: String get() = prefs.getString("client_id", null)?.takeIf { it.isNotBlank() } ?: BuildConfig.GOOGLE_CLIENT_ID
+    // The OAuth client ----------------------------------------------------------
+
+    /** The user's own client if they entered one, else the one built in. */
+    val clientId: String get() = prefs.getString("client_id", null)?.takeIf { it.isNotBlank() } ?: builtIn.id
     private val clientSecret: String
-        get() = if (prefs.getString("client_id", null).isNullOrBlank()) BuildConfig.GOOGLE_CLIENT_SECRET
-        else prefs.getString("client_secret", "").orEmpty()
+        get() = if (!usesOwnClient) builtIn.secret
+        else prefs.getString("client_secret_sealed", null)?.let { sealer.open(it) }.orEmpty()
 
     val hasClient: Boolean get() = clientId.isNotBlank()
+    val hasBuiltInClient: Boolean get() = builtIn.id.isNotBlank()
     val usesOwnClient: Boolean get() = !prefs.getString("client_id", null).isNullOrBlank()
 
+    /** An empty [secret] keeps the one stored for the same [id]. */
     fun setOwnClient(id: String, secret: String) {
-        prefs.edit().putString("client_id", id.trim()).putString("client_secret", secret.trim()).apply()
+        val same = id.trim() == prefs.getString("client_id", null)
+        val sealed = if (secret.isNotBlank()) sealer.seal(secret.trim()) else null
+        prefs.edit().apply {
+            putString("client_id", id.trim())
+            if (sealed != null || !same) putString("client_secret_sealed", sealed)
+        }.apply()
+    }
+
+    fun useBuiltInClient() {
+        prefs.edit().remove("client_id").remove("client_secret_sealed").apply()
+    }
+
+    // Tokens ------------------------------------------------------------------
+
+    /** Guards the fields below and the stored sign-in. Never held during a request. */
+    private val state = Any()
+    private var accessToken: String? = null
+    private var expiresAt = 0L
+
+    /** Grows with every sign-in and sign-out, so that a late answer cannot touch the next one. */
+    private var generation = 0
+    private val refreshing = Mutex()
+
+    init {
+        // Earlier versions kept the user's own client secret as plain text.
+        prefs.getString("client_secret", null)?.let { old ->
+            runCatching {
+                prefs.edit().apply { if (old.isNotEmpty()) putString("client_secret_sealed", sealer.seal(old)) }.remove("client_secret").apply()
+            }
+        }
     }
 
     val signedIn: Boolean get() = prefs.contains("refresh_token")
 
-    private val lock = Mutex()
-    private var accessToken: String? = null
-    private var expiresAt = 0L
+    /** Starts using a sign-in. [ready] runs before that, but only once it is certain that it can be stored. */
+    fun accept(t: Tokens, ready: () -> Unit = {}) = synchronized(state) {
+        val sealed = sealer.seal(t.refresh)
+        ready()
+        generation++
+        accessToken = t.access
+        expiresAt = t.expiresAt
+        prefs.edit().putString("refresh_token", sealed).apply()
+    }
+
+    /** A valid access token, refreshed when about to expire. */
+    suspend fun token(rejected: String? = null): String = refreshing.withLock {
+        val now = System.currentTimeMillis()
+        val (sealed, mine) = synchronized(state) {
+            accessToken?.takeIf { it != rejected && now < expiresAt - 60_000 }?.let { return it }
+            prefs.getString("refresh_token", null) to generation
+        }
+        if (sealed == null) throw SignInNeededException("Not connected to Google Drive")
+        val refresh = sealer.open(sealed) ?: run {
+            forget(mine)
+            throw SignInNeededException("Connect to Google Drive again")
+        }
+        val r = post(
+            google.token,
+            "client_id" to clientId, "client_secret" to clientSecret,
+            "refresh_token" to refresh, "grant_type" to "refresh_token",
+        )
+        if (r.code in 200..299) {
+            val j = json(r.body)
+            val token = j.optString("access_token").ifEmpty { throw TransientException("Google's answer was incomplete") }
+            synchronized(state) {
+                if (mine != generation) throw SignInNeededException("Not connected to Google Drive")
+                accessToken = token
+                expiresAt = now + j.optLong("expires_in", 3600) * 1000
+            }
+            return token
+        }
+        if (r.code == 400 || r.code == 401) {
+            val error = json(r.body).optString("error")
+            // Revoked at myaccount.google.com, expired, or the OAuth client is gone.
+            if (error in setOf("invalid_grant", "invalid_client", "unauthorized_client", "deleted_client")) {
+                forget(mine)
+                throw SignInNeededException("Google Drive access was removed. Connect again.")
+            }
+        }
+        throw TransientException("Google's sign-in server answered ${r.code}")
+    }
+
+    /** Drive refuses even a fresh [token]: that sign-in is over. */
+    fun refused(token: String) = synchronized(state) { if (accessToken == token) forget() }
+
+    private fun forget(only: Int) = synchronized(state) { if (only == generation) forget() }
+
+    /** Forgets the sign-in on this phone. Returns what [revoke] needs, or null when there is nothing or it does not open. */
+    fun forget(): String? = synchronized(state) {
+        val sealed = prefs.getString("refresh_token", null)
+        generation++
+        accessToken = null
+        expiresAt = 0
+        prefs.edit().remove("refresh_token").apply()
+        sealed?.let { runCatching { sealer.open(it) }.getOrNull() }
+    }
+
+    /** Ends the access at Google; false when Google did not confirm it. */
+    suspend fun revoke(refresh: String): Boolean = try {
+        val r = Http.request(
+            "POST", google.revoke, mapOf("Content-Type" to "application/x-www-form-urlencoded"),
+            Http.form("token" to refresh).toByteArray(), timeoutMs = 15_000,
+        )
+        // 400 with invalid_token: it was over already.
+        r.code in 200..299 || (r.code == 400 && json(r.body).optString("error") == "invalid_token")
+    } catch (_: IOException) {
+        false
+    }
 
     // Sign-in ----------------------------------------------------------------
 
@@ -60,103 +192,148 @@ internal class DriveAuth(private val prefs: SharedPreferences) {
         private val verifier: String,
         private val state: String,
     ) {
-        /** Waits for the browser redirect and swaps the code for tokens. Blocking. */
-        fun finish() {
-            val code = server.use { waitForCode(it, state) }
-            val r = Http.request(
-                "POST", TOKEN_URL,
-                mapOf("Content-Type" to "application/x-www-form-urlencoded"),
-                Http.form(
-                    "code" to code,
-                    "client_id" to clientId,
-                    "client_secret" to clientSecret,
-                    "redirect_uri" to redirect,
-                    "grant_type" to "authorization_code",
-                    "code_verifier" to verifier,
-                ).toByteArray(),
-            )
-            if (r.code !in 200..299) throw IOException("Google sign-in failed (${r.code}): ${errorOf(r.body)}")
-            val j = JSONObject(r.body)
-            val refresh = j.optString("refresh_token")
-            if (refresh.isEmpty()) {
-                throw IOException("Google did not return a refresh token. Remove AquaScan at myaccount.google.com/permissions and connect again.")
+        /** Waits for the browser to come back and swaps its code for tokens. Blocking until [cancel]. */
+        suspend fun finish(): Tokens {
+            val code = server.use { waitForCode(it, state, System.currentTimeMillis() + SIGN_IN_TIMEOUT_MS) }
+            val deadline = System.currentTimeMillis() + EXCHANGE_TIMEOUT_MS
+            while (!cancelled) {
+                try {
+                    return exchange(code)
+                } catch (e: NetworkException) {
+                    // The browser is still in front, and Android 15 and later keep apps
+                    // in the background off the network. It works once AquaScan is back.
+                    if (System.currentTimeMillis() > deadline) throw e
+                    delay(1_000)
+                }
             }
-            prefs.edit().putString("refresh_token", SecretBox.seal(refresh)).apply()
-            accessToken = j.getString("access_token")
-            expiresAt = System.currentTimeMillis() + j.optLong("expires_in", 3600) * 1000
+            throw DriveException("The Google sign-in was cancelled")
         }
 
-        fun cancel() = runCatching { server.close() }
+        private suspend fun exchange(code: String): Tokens {
+            val r = post(
+                google.token,
+                "code" to code, "client_id" to clientId, "client_secret" to clientSecret,
+                "redirect_uri" to redirect, "grant_type" to "authorization_code", "code_verifier" to verifier,
+            )
+            val j = json(r.body)
+            if (r.code !in 200..299) {
+                val why = j.optString("error_description").ifEmpty { j.optString("error") }.take(200)
+                throw DriveException("Google sign-in failed (${r.code}) $why".trim())
+            }
+            val refresh = j.optString("refresh_token")
+            val access = j.optString("access_token")
+            if (refresh.isEmpty() || access.isEmpty()) {
+                throw DriveException("Google did not return a lasting sign-in. Remove AquaScan at myaccount.google.com/permissions and connect again.")
+            }
+            return Tokens(refresh, access, System.currentTimeMillis() + j.optLong("expires_in", 3600) * 1000)
+        }
+
+        @Volatile private var cancelled = false
+
+        fun cancel() {
+            cancelled = true
+            runCatching { server.close() }
+        }
     }
 
     fun begin(): Pending {
-        check(hasClient) { "no OAuth client" }
+        if (!hasClient) throw DriveException("This build has no Google sign-in client")
         val verifier = randomB64(48)
         val challenge = b64(MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray()))
         val state = randomB64(16)
-        val server = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
-        server.soTimeout = SIGN_IN_TIMEOUT_MS
+        val server = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
         val redirect = "http://127.0.0.1:${server.localPort}"
-        val url = Uri.parse(AUTH_URL).buildUpon()
-            .appendQueryParameter("client_id", clientId)
-            .appendQueryParameter("redirect_uri", redirect)
-            .appendQueryParameter("response_type", "code")
-            .appendQueryParameter("scope", SCOPE)
-            .appendQueryParameter("code_challenge", challenge)
-            .appendQueryParameter("code_challenge_method", "S256")
-            .appendQueryParameter("state", state)
-            .appendQueryParameter("access_type", "offline")
-            .appendQueryParameter("prompt", "consent")
-            .build().toString()
+        val url = google.consent + "?" + Http.form(
+            "client_id" to clientId,
+            "redirect_uri" to redirect,
+            "response_type" to "code",
+            "scope" to SCOPE,
+            "code_challenge" to challenge,
+            "code_challenge_method" to "S256",
+            "state" to state,
+            "access_type" to "offline",
+            "prompt" to "consent",
+        )
         return Pending(url, server, redirect, verifier, state)
     }
 
-    /** Serves the loopback redirect until a request carries our state. */
-    private fun waitForCode(server: ServerSocket, state: String): String {
-        val deadline = System.currentTimeMillis() + SIGN_IN_TIMEOUT_MS
-        while (System.currentTimeMillis() < deadline) {
-            val sock = try {
+    /**
+     * Serves the loopback redirect until a request carries our [state].
+     * Browsers open spare connections that stay silent, so each one gets
+     * little time. Another app on the phone could keep the port busy and so
+     * prevent the sign-in, but it cannot read it or take part in it.
+     */
+    private suspend fun waitForCode(server: ServerSocket, state: String, deadline: Long): String {
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val left = deadline - System.currentTimeMillis()
+            if (left <= 0) throw DriveException("Timed out waiting for the Google sign-in")
+            server.soTimeout = minOf(left, 1_000L).toInt()
+            val socket = try {
                 server.accept()
             } catch (_: SocketTimeoutException) {
-                break
+                continue
+            } catch (_: IOException) {
+                throw DriveException("The Google sign-in was cancelled")
             }
-            sock.use { s ->
-                s.soTimeout = 10_000
-                val line = s.getInputStream().bufferedReader().readLine().orEmpty() // GET /?code=…&state=… HTTP/1.1
-                val target = line.split(' ').getOrNull(1).orEmpty()
-                val q = Uri.parse("http://127.0.0.1$target")
-                val ok = q.getQueryParameter("state") == state
-                val code = q.getQueryParameter("code")
-                val error = q.getQueryParameter("error")
-                val (title, text) = when {
-                    ok && code != null -> "Connected" to "AquaScan can now upload your scans to your Google Drive."
-                    ok && error != null -> "Not connected" to "Google said: ${error.take(80)}"
-                    else -> null to null
-                }
-                if (title == null) {
-                    // Something else (a favicon request): answer and keep waiting.
-                    respond(s, 404, "Not found", "")
-                    return@use
-                }
-                respond(
-                    s, 200, title,
-                    "<p>$text</p><p><a class=b href=\"$RETURN_URI\">Return to AquaScan</a></p>",
-                )
-                if (code != null) return code
-                throw IOException("Google sign-in was cancelled ($error)")
-            }
+            val query = try {
+                socket.use { answer(it, state) }
+            } catch (_: IOException) {
+                null
+            } ?: continue
+            query["code"]?.let { return it }
+            throw DriveException("Google sign-in was cancelled (${query["error"]?.take(80)})")
         }
-        throw IOException("Timed out waiting for the Google sign-in")
     }
 
-    private fun respond(s: java.net.Socket, status: Int, title: String, body: String) {
+    /** Answers one request; returns its parameters when it is the redirect we wait for. */
+    private fun answer(s: Socket, state: String): Map<String, String>? {
+        val line = requestLine(s) // GET /?code=…&state=… HTTP/1.1
+        val query = line?.split(' ')?.getOrNull(1)?.substringAfter('?', "").orEmpty().split('&').mapNotNull {
+            runCatching { URLDecoder.decode(it.substringBefore('='), "UTF-8") to URLDecoder.decode(it.substringAfter('=', ""), "UTF-8") }.getOrNull()
+        }.toMap()
+        val ours = MessageDigest.isEqual(query["state"].orEmpty().toByteArray(), state.toByteArray())
+        if (!ours || (query["code"].isNullOrEmpty() && query["error"].isNullOrEmpty())) {
+            respond(s, 404, "Not found", "")
+            return null
+        }
+        val ok = !query["code"].isNullOrEmpty()
+        val text = if (ok) "Return to AquaScan to finish connecting." else "Google did not give AquaScan access."
+        // The answer is a courtesy: the code counts even if the browser is gone.
+        runCatching {
+            respond(
+                s, 200, if (ok) "Almost done" else "Not connected",
+                "<p>$text</p><p><a class=b href=\"$RETURN_URI\">Return to AquaScan</a></p>",
+            )
+        }
+        return if (ok) query - "error" else query - "code"
+    }
+
+    /** The first line of a request, or null when it does not come in time or never ends. */
+    private fun requestLine(s: Socket): String? {
+        val end = System.nanoTime() + REQUEST_TIMEOUT_MS * 1_000_000L
+        val input: InputStream = s.getInputStream()
+        val line = StringBuilder()
+        while (line.length < MAX_REQUEST_LINE) {
+            val left = (end - System.nanoTime()) / 1_000_000
+            if (left <= 0) return null
+            s.soTimeout = left.toInt()
+            val c = input.read()
+            if (c < 0) return null
+            if (c == '\n'.code) return line.toString().trimEnd()
+            line.append(c.toChar())
+        }
+        return null
+    }
+
+    private fun respond(s: Socket, status: Int, title: String, body: String) {
         val html = """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
             <title>AquaScan</title><style>body{font-family:sans-serif;margin:2em;line-height:1.5}
             .b{display:inline-block;padding:.8em 1.4em;background:#0b6e8a;color:#fff;border-radius:2em;text-decoration:none}</style>
-            </head><body><h2>${title.ifEmpty { "AquaScan" }}</h2>$body</body></html>""".trimIndent()
+            </head><body><h2>$title</h2>$body</body></html>""".trimIndent()
         val bytes = html.toByteArray()
         val head = "HTTP/1.1 $status ${if (status == 200) "OK" else "Not Found"}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${bytes.size}\r\n" +
-            "Cache-Control: no-store\r\nConnection: close\r\n\r\n"
+            "Cache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n"
         s.getOutputStream().apply {
             write(head.toByteArray())
             write(bytes)
@@ -164,68 +341,17 @@ internal class DriveAuth(private val prefs: SharedPreferences) {
         }
     }
 
-    // Tokens ------------------------------------------------------------------
+    // Helpers -------------------------------------------------------------------
 
-    /** A valid access token, refreshed when about to expire. Blocking. */
-    suspend fun token(forceRefresh: Boolean = false): String = lock.withLock {
-        val now = System.currentTimeMillis()
-        accessToken?.takeIf { !forceRefresh && now < expiresAt - 60_000 }?.let { return it }
-        val sealed = prefs.getString("refresh_token", null) ?: throw SignInNeededException("Not connected to Google Drive")
-        val refresh = SecretBox.open(sealed) ?: run {
-            signOutLocally()
-            throw SignInNeededException("Connect to Google Drive again")
-        }
-        val r = Http.request(
-            "POST", TOKEN_URL,
-            mapOf("Content-Type" to "application/x-www-form-urlencoded"),
-            Http.form(
-                "client_id" to clientId,
-                "client_secret" to clientSecret,
-                "refresh_token" to refresh,
-                "grant_type" to "refresh_token",
-            ).toByteArray(),
-        )
-        when {
-            r.code in 200..299 -> {
-                val j = JSONObject(r.body)
-                accessToken = j.getString("access_token")
-                expiresAt = now + j.optLong("expires_in", 3600) * 1000
-                accessToken!!
-            }
-            r.code == 400 || r.code == 401 -> {
-                // invalid_grant: revoked at myaccount.google.com or expired.
-                signOutLocally()
-                throw SignInNeededException("Google Drive access was removed. Connect again.")
-            }
-            else -> throw TransientException("Google sign-in server answered ${r.code}")
-        }
+    private suspend fun post(url: String, vararg form: Pair<String, String>): HttpResult =
+        Http.request("POST", url, mapOf("Content-Type" to "application/x-www-form-urlencoded"), Http.form(*form).toByteArray())
+
+    private fun json(body: String): JSONObject = try {
+        JSONObject(body)
+    } catch (_: JSONException) {
+        JSONObject()
     }
-
-    /** Forgets the tokens and tells Google to revoke them. Blocking. */
-    fun signOut() {
-        val sealed = prefs.getString("refresh_token", null)
-        signOutLocally()
-        val refresh = sealed?.let { SecretBox.open(it) } ?: return
-        runCatching {
-            Http.request(
-                "POST", REVOKE_URL,
-                mapOf("Content-Type" to "application/x-www-form-urlencoded"),
-                Http.form("token" to refresh).toByteArray(),
-            )
-        }
-    }
-
-    internal fun signOutLocally() {
-        accessToken = null
-        expiresAt = 0
-        prefs.edit().remove("refresh_token").remove("folder_id").apply()
-    }
-
-    private fun errorOf(body: String): String = runCatching {
-        val j = JSONObject(body)
-        j.optString("error_description").ifEmpty { j.optString("error") }
-    }.getOrDefault(body.take(200))
 
     private fun randomB64(n: Int): String = ByteArray(n).also { SecureRandom().nextBytes(it) }.let(::b64)
-    private fun b64(b: ByteArray): String = Base64.encodeToString(b, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
+    private fun b64(b: ByteArray): String = Base64.getUrlEncoder().withoutPadding().encodeToString(b)
 }

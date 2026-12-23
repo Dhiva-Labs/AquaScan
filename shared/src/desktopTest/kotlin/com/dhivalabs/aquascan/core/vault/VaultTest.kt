@@ -109,6 +109,8 @@ class VaultTest {
             "last chunk missing" to head + c0 + c1,
             "cut in the middle" to good.copyOf(HEADER + STORED + 40),
             "only a header" to head,
+            "half a header" to head.copyOf(HEADER - 1),
+            "only the first four bytes" to head.copyOf(4),
             "first chunk missing" to head + c1 + tail,
             "chunks swapped" to head + c1 + c0 + tail,
             "chunk repeated" to head + c0 + c0 + tail,
@@ -267,6 +269,7 @@ class VaultTest {
             if (broken || wrapped.last() != pad) error("cannot unwrap")
             return xor(wrapped.copyOf(wrapped.size - 1))
         }
+        override fun delete(id: String) = check(ids.remove(id))
         private fun xor(b: ByteArray) = ByteArray(b.size) { (b[it].toInt() xor pad.toInt()).toByte() }
     }
 
@@ -290,6 +293,15 @@ class VaultTest {
     }
 
     @Test
+    fun aKeyThatCannotBeStoredLeavesNothingBehind() {
+        val w = FakeWrapper()
+        val inTheWay = File(dir, "file").apply { writeText("x") }
+        assertNull(KeyRing(inTheWay, w).current())
+        assertTrue(w.calls > 0 && w.ids.isEmpty())
+        assertEquals("x", inTheWay.readText())
+    }
+
+    @Test
     fun aLostKeyNeverBlocksNewDocumentsOrDeletesAnything() {
         val old = assertNotNull(KeyRing(dir, FakeWrapper(pad = 1)).current())
         // The secure storage was reset: the old key no longer opens.
@@ -310,6 +322,7 @@ class VaultTest {
         val flaky = object : KeyWrapper {
             override fun wrap(id: String, secret: ByteArray) = good.wrap(id, secret)
             override fun unwrap(id: String, wrapped: ByteArray) = if (failures-- > 0) error("busy") else good.unwrap(id, wrapped)
+            override fun delete(id: String) = error("a key in use was deleted")
         }
         assertContentEquals(key.id, assertNotNull(KeyRing(dir, flaky).current()).id)
     }

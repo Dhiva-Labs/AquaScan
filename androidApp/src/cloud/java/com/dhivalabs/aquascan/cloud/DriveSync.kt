@@ -1,94 +1,165 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package com.dhivalabs.aquascan.cloud
 
-import android.app.Application
-import android.content.Context
-import android.util.Log
+import android.content.SharedPreferences
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.res.stringResource
-import com.dhivalabs.aquascan.AquaScanApp
 import com.dhivalabs.aquascan.R
+import com.dhivalabs.aquascan.core.vault.DamagedFileException
 import com.dhivalabs.aquascan.core.vault.DocumentSource
 import com.dhivalabs.aquascan.core.vault.SourceInputStream
+import com.dhivalabs.aquascan.core.vault.Vault
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
 import java.security.MessageDigest
+import java.util.UUID
 
-/** One document's record in the upload state file. */
+/** The upload of one document. */
 internal data class Entry(
+    /** A new one for every upload: an answer about an older upload finds no entry and is dropped. */
+    val id: String,
     val state: UploadState,
+    /** When the document was saved. A record counts only for the file it was made for. */
+    val modified: Long,
+    /** Queued by "Upload new PDFs automatically", not by hand. */
+    val auto: Boolean = false,
     val size: Long = 0,
     val md5: String = "",
     val session: String? = null,
     val driveId: String? = null,
     val error: String? = null,
+    /** When to try again after a failure; 0 = only when the user asks. */
     val retryAt: Long = 0,
+    /** Failures in a row; those without a network count down from zero. */
     val attempts: Int = 0,
+    /** The most bytes Google ever confirmed, over all sessions: only more than that counts as getting on. */
+    val confirmed: Long = 0,
 )
 
 /**
- * Upload-only, CloudDrop style: new PDFs go to My Drive/AquaScan; nothing is
- * ever deleted in Drive. Uploads are resumable (the session is saved, so they
- * continue after a network drop or an app restart), retry with backoff from
- * 5 s to 15 min, and count as done only when Drive's MD5 matches the file.
+ * Upload-only, CloudDrop style: PDFs go to My Drive/AquaScan; nothing is ever
+ * deleted in Drive. Only new PDFs are sent by themselves, and only after the
+ * user connected; everything older waits for "Upload". Uploads are resumable
+ * (the session is saved, so they continue after a network drop or an app
+ * restart), retry with backoff from 5 s to 15 min, and count as done only
+ * when Drive's MD5 matches the document.
+ *
+ * All changes to the records run on [serial], one at a time, in the order
+ * they were asked for. None of them waits for the network.
  */
-class DriveSync internal constructor(private val app: Application) : CloudSync {
-    private val prefs = app.getSharedPreferences("cloud_drive", Context.MODE_PRIVATE)
-    internal val auth = DriveAuth(prefs)
-    private val api = DriveApi(auth)
-    private val docs = File(app.filesDir, "documents")
-    private val stateFile = File(File(app.filesDir, "cloud").apply { mkdirs() }, "drive-uploads.json")
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+class DriveSync internal constructor(
+    private val prefs: SharedPreferences,
+    private val docs: File,
+    private val stateFile: File,
+    private val vault: Vault,
+    internal val auth: DriveAuth,
+    private val api: DriveApi,
+    private val backoff: (Int) -> Long = ::backoffMs,
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+) : CloudSync {
+    private val serial = Dispatchers.IO.limitedParallelism(1)
+    private val entries = MutableStateFlow<Map<String, Entry>>(emptyMap())
+    override val states: StateFlow<Map<String, UploadState>> =
+        entries.map { m -> m.mapValues { it.value.state } }.stateIn(scope, SharingStarted.Eagerly, emptyMap())
 
-    private val entries = MutableStateFlow(load())
-    private val _states = MutableStateFlow(entries.value.mapValues { it.value.state })
-    override val states: StateFlow<Map<String, UploadState>> = _states.asStateFlow()
-
-    /** Shown in settings: connected, auto-upload, last error, busy. */
+    /** Shown in settings. */
     internal val connected = MutableStateFlow(auth.signedIn)
     internal val autoUpload = MutableStateFlow(prefs.getBoolean("auto_upload", true))
-    internal val lastError = MutableStateFlow<String?>(null)
+    internal val lastError = MutableStateFlow(if (signInLost) SIGN_IN_LOST else null)
     internal val signingIn = MutableStateFlow(false)
+    internal val signingOut = MutableStateFlow(false)
 
-    private val workerLock = Any()
-    private var worker: Job? = null
-    private val wake = MutableStateFlow(0)
+    /** The sign-in ended without the user: new scans wait for the same account to come back. */
+    private var signInLost: Boolean
+        get() = prefs.getBoolean("sign_in_lost", false)
+        set(v) = prefs.edit().putBoolean("sign_in_lost", v).apply()
+
+    private val wake = Channel<Unit>(Channel.CONFLATED)
+
+    /** The upload that is running; only touched on [serial]. */
+    private var running: Pair<String, Job>? = null
+
+    /** The records on disk cannot be opened right now and must not be replaced. Only touched on [serial]. */
+    private var unread = true
+
+    /** How often in a row the records could not be written. Only touched on [serial]. */
+    private var saveFailures = 0
+
+    /** The sign-in the user is waiting for. Whoever takes it away under [signIn] decides how it ends. */
+    private var pending: DriveAuth.Pending? = null
+    private val signIn = Any()
 
     init {
-        // An upload interrupted by the app closing goes back to the queue.
-        update { m -> m.mapValues { (_, e) -> if (e.state == UploadState.Uploading) e.copy(state = UploadState.Queued) else e } }
-        kick()
+        scope.launch(serial) { readRecords() }
+        scope.launch { work() }
     }
 
     // CloudSync -----------------------------------------------------------------
 
     override fun documentSaved(file: File) {
-        if (connected.value && autoUpload.value) upload(file)
+        val upload = (connected.value || signInLost) && autoUpload.value
+        val modified = file.lastModified()
+        later {
+            // An older record under this name was about another document.
+            drop(file.name)
+            if (upload) change { m -> m + (file.name to newEntry(modified, auto = true)) }
+        }
     }
 
     override fun upload(file: File) {
-        update { m ->
-            val old = m[file.name]
-            if (old?.state == UploadState.Uploading) m
-            else m + (file.name to (old ?: Entry(UploadState.Queued)).copy(state = UploadState.Queued, retryAt = 0, attempts = 0, error = null))
-        }
-        kick()
+        val modified = file.lastModified()
+        later { change { m -> m + (file.name to queued(m[file.name], modified)) } }
     }
 
-    override fun forget(file: File) {
-        update { it - file.name }
+    private fun queued(old: Entry?, modified: Long): Entry = when {
+        old == null || old.modified != modified -> newEntry(modified, auto = false)
+        old.state == UploadState.Uploading -> old.copy(auto = false)
+        // The Drive id and the session stay: a copy that is there already, or partly, is not sent again.
+        else -> old.copy(state = UploadState.Queued, auto = false, error = null, retryAt = 0, attempts = 0)
+    }
+
+    private fun newEntry(modified: Long, auto: Boolean) = Entry(UUID.randomUUID().toString(), UploadState.Queued, modified, auto)
+
+    /**
+     * The app is in front again. Android keeps apps in the background off the
+     * network, so what failed for that reason need not wait any longer.
+     */
+    internal fun resumed() = later {
+        change { m -> m.mapValues { (_, e) -> if (e.state == UploadState.Failed && e.error == NetworkException.TEXT) e.copy(retryAt = 1) else e } }
+    }
+
+    override fun forget(file: File) = later { drop(file.name) }
+
+    /** On [serial]. */
+    private fun drop(name: String) {
+        stop(entries.value[name]?.id ?: return)
+        change { m -> m - name }
+    }
+
+    override fun renamed(from: File, to: File) = later {
+        change { m -> m[from.name]?.let { m - from.name + (to.name to it) } ?: (m - to.name) }
     }
 
     @Composable
@@ -96,8 +167,10 @@ class DriveSync internal constructor(private val app: Application) : CloudSync {
 
     @Composable
     override fun statusText(file: File): String? {
-        val all by states.collectAsState()
-        return uploadLabel(all[file.name])
+        val all by entries.collectAsState()
+        val on by connected.collectAsState()
+        val e = all[file.name]?.takeIf { it.modified == file.lastModified() }
+        return uploadLabel(e?.state, e?.error, on)
     }
 
     @Composable
@@ -108,151 +181,275 @@ class DriveSync internal constructor(private val app: Application) : CloudSync {
     internal fun setAutoUpload(on: Boolean) {
         prefs.edit().putBoolean("auto_upload", on).apply()
         autoUpload.value = on
+        if (!on) later {
+            // Whatever was queued by itself stays on the phone.
+            val drop = entries.value.values.filter { it.auto && it.state != UploadState.Uploaded }.map { it.id }.toSet()
+            drop.forEach { stop(it) }
+            change { m -> m.filterValues { it.id !in drop } }
+        }
     }
 
-    /** Queues every document that is not in Drive yet. */
+    /** Queues every document; those that are in Drive already are only checked. */
     internal fun uploadAll() {
-        docs.listFiles { f -> f.isFile && f.name.endsWith(".pdf") }.orEmpty()
-            .filter { entries.value[it.name]?.state != UploadState.Uploaded }
-            .forEach { upload(it) }
+        docs.listFiles { f -> f.isFile && f.name.endsWith(".pdf") }.orEmpty().forEach { upload(it) }
     }
 
-    /** Starts the Google sign-in; [openUrl] shows the consent page in a browser. */
-    internal fun connect(openUrl: (String) -> Unit) {
-        if (signingIn.value) return
+    /**
+     * Starts the Google sign-in, with the user's [own] OAuth client (id and
+     * secret) when they entered one. [openUrl] shows the consent page in a
+     * browser and says whether it could.
+     */
+    internal fun connect(own: Pair<String, String>? = null, openUrl: (String) -> Boolean) {
+        if (signingIn.value || signingOut.value || connected.value) return
         lastError.value = null
-        val pending = runCatching { auth.begin() }.getOrElse {
-            lastError.value = it.message
+        val p = try {
+            own?.let { (id, secret) -> auth.setOwnClient(id, secret) }
+            auth.begin()
+        } catch (e: Exception) {
+            lastError.value = describe(e, "Cannot start the Google sign-in")
             return
         }
-        signingIn.value = true
+        synchronized(signIn) {
+            pending = p
+            signingIn.value = true
+        }
         scope.launch {
+            var mine = false
+            var tokens: Tokens? = null
             try {
-                pending.finish()
-                connected.value = true
-                if (autoUpload.value) uploadAll()
-                kick()
+                val t = p.finish().also { tokens = it }
+                val account = api.account(t)
+                // From here on "Cancel" comes too late.
+                mine = take(p)
+                if (mine) {
+                    withContext(serial) {
+                        if (unread) readRecords()
+                        auth.accept(t) { adopt(account) }
+                        signInLost = false
+                        connected.value = true
+                    }
+                    wake.trySend(Unit)
+                } else {
+                    unused(t)
+                }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                lastError.value = e.message ?: "Sign-in failed"
+                // One that was cancelled has no error to report.
+                mine = mine || take(p)
+                if (mine) lastError.value = describe(e, "Google sign-in failed")
+                tokens?.let { unused(it, trying = mine) }
             } finally {
+                p.cancel()
+                if (mine) signingIn.value = false
+            }
+        }
+        if (!openUrl(p.url)) cancelSignIn()
+    }
+
+    /** Records, the folder and open uploads belong to one Google account; [account] is the one from now on. On [serial]. */
+    private fun adopt(account: String) {
+        if (account.isNotEmpty() && account == prefs.getString("account", null)) return
+        // Records that do not open now must not come back later: they are the other account's.
+        if (unread) unread = !stateFile.delete() && stateFile.exists()
+        // What waits after a lost sign-in was meant for the other account. Otherwise the
+        // user asked for it while none was connected, so it goes to this one.
+        val asked: (Entry) -> Boolean = { !signInLost && !it.auto && it.state != UploadState.Uploaded }
+        change { m ->
+            m.filterValues(asked).mapValues { (_, e) ->
+                e.copy(state = UploadState.Queued, session = null, driveId = null, error = null, retryAt = 0, attempts = 0, confirmed = 0)
+            }
+        }
+        prefs.edit().remove("folder_id").putString("account", account).apply()
+    }
+
+    /** Google gave a sign-in that nobody will use. Ending it would also end a newer one, so not then. */
+    private suspend fun unused(t: Tokens, trying: Boolean = false) {
+        if (signingIn.value == trying && !connected.value) auth.revoke(t.refresh)
+    }
+
+    /** True for the one who ends this sign-in: its own result or "Cancel", whichever comes first. */
+    private fun take(p: DriveAuth.Pending): Boolean = synchronized(signIn) {
+        (pending === p).also { if (it) pending = null }
+    }
+
+    internal fun cancelSignIn() {
+        val p = synchronized(signIn) {
+            pending?.also {
+                pending = null
                 signingIn.value = false
             }
         }
-        openUrl(pending.url)
+        p?.cancel()
     }
 
     internal fun disconnect() {
+        if (signingOut.value) return
+        signingOut.value = true
+        lastError.value = null
         scope.launch {
-            auth.signOut()
-            connected.value = false
-            // Uploaded files stay in Drive; local records of them stay too,
-            // so connecting the same account again does not upload twice.
-            update { m -> m.filterValues { it.state == UploadState.Uploaded } }
+            try {
+                // First here, whatever the network does; then at Google. An upload that
+                // notices finds [connected] false and does not call it a lost sign-in.
+                connected.value = false
+                val refresh = auth.forget()
+                withContext(serial) {
+                    stop(running?.first)
+                    signInLost = false
+                    lastError.value = null
+                    // Uploaded files stay in Drive; local records of them stay too, also when
+                    // they were about to be checked, so connecting the same account again
+                    // does not upload twice.
+                    change { m ->
+                        m.filterValues { it.state == UploadState.Uploaded || it.driveId != null }.mapValues { (_, e) ->
+                            e.copy(state = UploadState.Uploaded, session = null, error = null, retryAt = 0, attempts = 0)
+                        }
+                    }
+                }
+                if (refresh == null || !auth.revoke(refresh)) {
+                    lastError.value = "Disconnected on this phone, but Google could not be told. " +
+                        "Remove AquaScan at myaccount.google.com/permissions too."
+                }
+            } finally {
+                signingOut.value = false
+            }
         }
     }
-
-    internal fun setOwnClient(id: String, secret: String) = auth.setOwnClient(id, secret)
 
     // The worker ----------------------------------------------------------------
 
-    private fun kick() {
-        synchronized(workerLock) {
-            wake.value++
-            if (worker == null) worker = scope.launch { drain() }
-        }
-    }
-
-    /** Uploads queued documents one at a time until none is left. */
-    private suspend fun drain() {
+    private suspend fun work() {
         while (true) {
-            val seen = wake.value
+            learnAccount()
             val now = System.currentTimeMillis()
-            val queued = if (!auth.signedIn) {
-                connected.value = false
-                emptyMap()
-            } else {
-                entries.value.filter { (_, e) -> e.state == UploadState.Queued || (e.state == UploadState.Failed && e.retryAt > 0) }
-            }
-            if (queued.isEmpty()) {
-                synchronized(workerLock) {
-                    if (wake.value == seen) {
-                        worker = null
-                        return
-                    }
-                }
+            val waiting = withContext(serial) { entries.value.values.toList() }
+                .filter { it.state == UploadState.Queued || (it.state == UploadState.Failed && it.retryAt > 0) }
+                .takeIf { auth.signedIn }.orEmpty()
+            val next = waiting.filter { it.retryAt <= now }.minByOrNull { it.retryAt }
+            if (next == null) {
+                val pause = waiting.minOfOrNull { it.retryAt }?.let { (it - now).coerceAtLeast(1) }
+                if (pause == null) wake.receive() else withTimeoutOrNull(pause) { wake.receive() }
                 continue
             }
-            val ready = queued.entries.filter { it.value.retryAt <= now }.minByOrNull { it.value.retryAt }
-            if (ready == null) {
-                // Sleep until the next retry, or until the user does something.
-                val until = queued.values.minOf { it.retryAt }
-                while (System.currentTimeMillis() < until && wake.value == seen) delay(1000)
-                if (wake.value != seen) {
-                    update { m -> m.mapValues { (_, e) -> if (e.state == UploadState.Failed && e.retryAt > 0) e.copy(retryAt = 1) else e } }
-                }
-                continue
-            }
-            uploadOne(ready.key)
+            val job = withContext(serial) {
+                // Gone meanwhile?
+                if (entry(next.id) == null) null
+                else scope.launch(start = CoroutineStart.LAZY) { uploadOne(next.id) }.also { running = next.id to it }
+            } ?: continue
+            job.join()
+            withContext(serial) { running = null }
         }
     }
 
-    private suspend fun uploadOne(name: String) {
-        val file = File(docs, name)
-        if (!file.isFile) {
-            update { it - name }
-            return
+    /** Google took the sign-in back, unless the user did it ("Disconnect" clears [connected] first). */
+    private fun signInEnded() {
+        if (!auth.signedIn && connected.compareAndSet(expect = true, update = false)) {
+            signInLost = true
+            lastError.value = SIGN_IN_LOST
         }
-        set(name) { it.copy(state = UploadState.Uploading, error = null) }
+    }
+
+    /** Versions before this one did not write down whose sign-in it is. */
+    private suspend fun learnAccount() {
+        if (!connected.value || prefs.contains("account")) return
         try {
-            AquaScanApp.storage.vault.open(file).use { send(name, it) }
+            val account = api.account()
+            withContext(serial) {
+                if (connected.value && !prefs.contains("account")) prefs.edit().putString("account", account).apply()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: SignInNeededException) {
+            signInEnded()
+        } catch (_: Exception) {
+            // Next time.
+        }
+    }
+
+    private fun entry(id: String): Entry? = entries.value.values.firstOrNull { it.id == id }
+    private fun nameOf(id: String): String? = entries.value.entries.firstOrNull { it.value.id == id }?.key
+
+    private suspend fun uploadOne(id: String) {
+        try {
+            set(id) { it.copy(state = UploadState.Uploading, error = null) } ?: return
+            val file = File(docs, nameOf(id) ?: return)
+            if (!file.isFile) return missing(id)
+            vault.open(file).use { send(id, it) }
+        } catch (e: CancellationException) {
+            throw e  // whoever stopped it has dealt with the record
         } catch (e: SignInNeededException) {
             // Paused until the user connects again (no retry loop on a dead sign-in).
-            auth.signOutLocally()
-            connected.value = false
-            lastError.value = e.message
-            set(name) { it.copy(state = UploadState.Queued, error = e.message) }
+            signInEnded()
+            set(id) { it.copy(state = UploadState.Queued, session = null, error = null, retryAt = 0) }
         } catch (e: Exception) {
-            Log.w("AquaScan", "Drive upload of a document failed: ${e.message}")
-            set(name) {
-                val n = it.attempts + 1
-                it.copy(state = UploadState.Failed, error = e.message, attempts = n, retryAt = retryTime(n))
+            failed(id, e)
+        }
+    }
+
+    /** The file was deleted or renamed; [forget] or [renamed] is on its way. */
+    private suspend fun missing(id: String) {
+        val e = entry(id) ?: return
+        withContext(serial) {
+            change { m ->
+                if (e.attempts < 2) m.mapValues { (_, x) -> if (x.id == id) x.copy(state = UploadState.Queued, attempts = e.attempts + 1, retryAt = System.currentTimeMillis() + 1_000) else x }
+                else m.filterValues { it.id != id }
             }
         }
     }
 
-    private suspend fun send(name: String, doc: DocumentSource) {
+    private suspend fun failed(id: String, e: Exception) {
+        set(id) {
+            // Without a network (counted below zero), go on for as long as it takes;
+            // otherwise stop after 10 tries.
+            val n = if (e is NetworkException) minOf(it.attempts, 0) - 1 else maxOf(it.attempts, 0) + 1
+            it.copy(
+                state = UploadState.Failed, error = describe(e, "This document cannot be read"), attempts = n,
+                retryAt = if (n >= 10) 0 else System.currentTimeMillis() + backoff(kotlin.math.abs(n)),
+                // If the user asks again after that, it starts over.
+                session = if (n >= 10) null else it.session,
+            )
+        }
+    }
+
+    private suspend fun send(id: String, doc: DocumentSource) {
         val size = doc.size
-        val md5 = md5Of(SourceInputStream(doc))
-        var e = entries.value[name] ?: return
+        var e = entry(id) ?: return
+        val md5 = if (e.md5.isNotEmpty() && e.size == size) e.md5 else md5Of(SourceInputStream(doc))
+        if (e.md5 != md5 || e.size != size) {
+            e = set(id) { it.copy(size = size, md5 = md5, session = null, driveId = null, confirmed = 0) } ?: return
+        }
         // Already in Drive with this content? Then there is nothing to do.
-        if (e.driveId != null && e.md5.equals(md5, true) && api.stillThere(e.driveId!!, md5)) {
-            set(name) { it.copy(state = UploadState.Uploaded) }
-            return
-        }
-        if (e.size != size || !e.md5.equals(md5, true)) {
-            e = set(name) { it.copy(size = size, md5 = md5, session = null, driveId = null) }
-        }
-        var sent: Long = 0
-        var session: String? = null
-        val saved = e.session
-        if (saved != null) {
-            when (val p = api.query(saved, size)) {
-                is DriveApi.Progress.Partial -> {
-                    session = saved
-                    sent = p.received
-                }
-                is DriveApi.Progress.Done -> return finished(name, md5, p.file)
-                DriveApi.Progress.Expired -> session = null
+        e.driveId?.let { driveId ->
+            if (api.stillThere(driveId, md5)) {
+                set(id) { it.copy(state = UploadState.Uploaded, session = null, error = null, attempts = 0, retryAt = 0) }
+                return
             }
+            set(id) { it.copy(driveId = null) } ?: return
         }
-        val url: String = session ?: openSession(name, size).also { opened -> set(name) { it.copy(session = opened) } }
+        var url = e.session?.takeIf { api.trusted(it) }
+        var step: DriveApi.Progress = if (url == null) DriveApi.Progress.Expired else api.query(url, size)
+        if (step == DriveApi.Progress.Expired) {
+            url = openSession(nameOf(id) ?: return, size)
+            set(id) { it.copy(session = url) } ?: return
+            step = DriveApi.Progress.Partial(0)
+        }
+        var sent = -1L
+        var stuck = 0
         while (true) {
-            when (val p = api.sendChunk(url, doc, sent)) {
-                is DriveApi.Progress.Partial -> sent = p.received
-                is DriveApi.Progress.Done -> return finished(name, md5, p.file)
+            when (val p = step) {
+                is DriveApi.Progress.Done -> return finished(id, md5, p.file)
                 DriveApi.Progress.Expired -> {
-                    set(name) { it.copy(session = null) }
-                    throw TransientException("The upload session expired")
+                    set(id) { it.copy(session = null) }
+                    throw TransientException("Google Drive ended the upload")
+                }
+                is DriveApi.Progress.Partial -> {
+                    if (p.received > size) throw TransientException("Google Drive's answer was not valid")
+                    stuck = if (p.received > sent) 0 else stuck + 1
+                    if (stuck > 3) throw TransientException("The upload did not get on")
+                    sent = p.received
+                    // Each try got further than any before it: not a row of failures.
+                    set(id) { if (sent > it.confirmed) it.copy(attempts = 0, confirmed = sent) else it } ?: return
+                    step = if (sent == size) api.query(url!!, size) else api.sendChunk(url!!, doc, sent)
                 }
             }
         }
@@ -260,89 +457,150 @@ class DriveSync internal constructor(private val app: Application) : CloudSync {
 
     /** A new resumable session in My Drive/AquaScan (folder made or found again if needed). */
     private suspend fun openSession(name: String, size: Long): String {
-        val cached = prefs.getString("folder_id", null)
-        val folder = api.folder(cached)
-        prefs.edit().putString("folder_id", folder).apply()
+        suspend fun open(cached: String?): String {
+            val folder = api.folder(cached)
+            prefs.edit().putString("folder_id", folder).apply()
+            return api.startUpload(name, folder, size)
+        }
         return try {
-            api.startUpload(name, folder, size)
+            open(prefs.getString("folder_id", null))
         } catch (_: FolderGoneException) {
-            val fresh = api.folder(null)
-            prefs.edit().putString("folder_id", fresh).apply()
-            api.startUpload(name, fresh, size)
+            open(null)
         }
     }
 
     /** Done only when Drive holds exactly our bytes. */
-    private fun finished(name: String, md5: String, f: DriveApi.Uploaded) {
-        if (f.md5.equals(md5, ignoreCase = true)) {
-            set(name) { it.copy(state = UploadState.Uploaded, driveId = f.id, session = null, error = null, attempts = 0, retryAt = 0) }
+    private suspend fun finished(id: String, md5: String, f: DriveApi.Uploaded) {
+        if (f.id.isNotEmpty() && f.md5.equals(md5, ignoreCase = true)) {
+            set(id) { it.copy(state = UploadState.Uploaded, driveId = f.id, session = null, error = null, attempts = 0, retryAt = 0, confirmed = 0) }
         } else {
             // Corrupted on the way: upload again from scratch.
-            set(name) {
-                val n = it.attempts + 1
-                it.copy(
-                    state = UploadState.Failed, session = null, error = "Checksum did not match; uploading again",
-                    attempts = n, retryAt = retryTime(n),
-                )
-            }
+            set(id) { it.copy(session = null) }
+            throw TransientException("The copy in Google Drive was not complete")
         }
     }
 
-    // State file ----------------------------------------------------------------
+    // Records -------------------------------------------------------------------
 
-    private fun set(name: String, change: (Entry) -> Entry): Entry {
+    private fun later(block: () -> Unit) {
+        scope.launch(serial) {
+            if (unread) readRecords()
+            block()
+            wake.trySend(Unit)
+        }
+    }
+
+    private fun readRecords() {
+        val stored = load() ?: return
+        unread = false
+        val new = entries.value
+        entries.value = stored + new
+        if (new.isNotEmpty()) save(entries.value)
+    }
+
+    /**
+     * Stops the running upload if it is this one, without waiting for it to
+     * end: from now on it cannot change a record or send anything. On [serial].
+     */
+    private fun stop(id: String?) {
+        val (current, job) = running ?: return
+        if (current == id) job.cancel()
+    }
+
+    /** Changes the entry with this [id]; null when it is gone. */
+    private suspend fun set(id: String, change: (Entry) -> Entry): Entry? = withContext(serial) {
+        currentCoroutineContext().ensureActive()
         var result: Entry? = null
-        update { m ->
-            val e = m[name] ?: return@update m
-            m + (name to change(e).also { result = it })
-        }
-        return result ?: Entry(UploadState.Queued)
+        change { m -> m.mapValues { (_, e) -> if (e.id == id) change(e).also { result = it } else e } }
+        result
     }
 
-    @Synchronized
-    private fun update(change: (Map<String, Entry>) -> Map<String, Entry>) {
-        val next = change(entries.value)
+    /** On [serial]. */
+    private fun change(f: (Map<String, Entry>) -> Map<String, Entry>) {
+        val next = f(entries.value)
         if (next == entries.value) return
         entries.value = next
-        _states.value = next.mapValues { it.value.state }
-        save(next)
+        if (!unread) save(next)
     }
 
-    private fun load(): Map<String, Entry> = runCatching {
-        val j = JSONObject(stateFile.readText())
+    /** The records on disk, or null when they cannot be opened right now. */
+    private fun load(): Map<String, Entry>? {
+        if (!stateFile.exists()) return emptyMap()
+        val text = try {
+            vault.read(stateFile).toString(Charsets.UTF_8)
+        } catch (_: DamagedFileException) {
+            return emptyMap()
+        } catch (_: IOException) {
+            return null
+        }
+        return runCatching { parse(JSONObject(text)) }.getOrDefault(emptyMap())
+    }
+
+    private fun parse(j: JSONObject): Map<String, Entry> =
         j.keys().asSequence().associateWith { k ->
             val o = j.getJSONObject(k)
-            Entry(
-                state = UploadState.valueOf(o.optString("state", "Queued")),
+            fun text(name: String) = o.optString(name).ifEmpty { null }
+            val state = UploadState.valueOf(o.optString("state", "Queued"))
+            val e = Entry(
+                id = text("id") ?: UUID.randomUUID().toString(),
+                state = state,
+                modified = if (o.has("modified")) o.optLong("modified") else File(docs, k).lastModified(),
+                auto = o.optBoolean("auto"),
                 size = o.optLong("size"),
                 md5 = o.optString("md5"),
-                session = o.optString("session").ifEmpty { null },
-                driveId = o.optString("driveId").ifEmpty { null },
-                error = o.optString("error").ifEmpty { null },
+                session = text("session"),
+                driveId = text("driveId"),
+                error = text("error"),
                 retryAt = o.optLong("retryAt"),
                 attempts = o.optInt("attempts"),
+                confirmed = o.optLong("confirmed"),
             )
+            when (state) {
+                UploadState.Uploaded, UploadState.Queued -> e
+                // Interrupted by the app closing: goes on where it was.
+                UploadState.Uploading -> e.copy(state = UploadState.Queued, retryAt = 0)
+                // A new start is a new chance.
+                UploadState.Failed -> e.copy(attempts = 0, retryAt = 1)
+            }
         }
-    }.getOrDefault(emptyMap())
 
+    /**
+     * Encrypted like the documents: the records hold their names and the
+     * addresses of open uploads. When it cannot be written (a full disk, busy
+     * secure storage), it is tried again later.
+     */
     private fun save(m: Map<String, Entry>) {
         val j = JSONObject()
         m.forEach { (k, e) ->
             j.put(
                 k,
-                JSONObject().put("state", e.state.name).put("size", e.size).put("md5", e.md5)
-                    .put("session", e.session ?: "").put("driveId", e.driveId ?: "").put("error", e.error ?: "")
-                    .put("retryAt", e.retryAt).put("attempts", e.attempts),
+                JSONObject().put("id", e.id).put("state", e.state.name).put("modified", e.modified).put("auto", e.auto)
+                    .put("size", e.size).put("md5", e.md5).put("session", e.session ?: "").put("driveId", e.driveId ?: "")
+                    .put("error", e.error ?: "").put("retryAt", e.retryAt).put("attempts", e.attempts)
+                    .put("confirmed", e.confirmed),
             )
         }
-        val tmp = File(stateFile.path + ".tmp")
-        tmp.writeText(j.toString())
-        tmp.renameTo(stateFile)
+        val saved = runCatching {
+            stateFile.parentFile?.mkdirs()
+            val tmp = vault.seal { j.toString().byteInputStream() }
+            tmp.renameTo(stateFile).also { if (!it) tmp.delete() }
+        }.getOrDefault(false)
+        if (saved) {
+            saveFailures = 0
+            return
+        }
+        val n = ++saveFailures
+        scope.launch {
+            delay(backoff(n))
+            withContext(serial) { if (n == saveFailures) save(entries.value) }
+        }
     }
 }
 
-/** When to try again; 0 = stop after 10 tries (the user can tap Upload again). */
-internal fun retryTime(attempt: Int): Long = if (attempt >= 10) 0 else System.currentTimeMillis() + backoffMs(attempt)
+private const val SIGN_IN_LOST = "Google Drive access has ended. Connect again to go on."
+
+/** What to tell the user. Other exceptions can hold file names, so their text is not used. */
+private fun describe(e: Exception, otherwise: String): String = (e as? DriveException)?.message ?: otherwise
 
 /** 5 s, 10 s, 20 s … up to 15 minutes. */
 internal fun backoffMs(attempt: Int): Long = minOf(5_000L shl (attempt - 1).coerceIn(0, 20), 15 * 60_000L)

@@ -28,11 +28,14 @@ interface CloudSync {
     /** The local copy was deleted. Its cloud copy stays where it is. */
     fun forget(file: File)
 
+    /** The document has a new name on this phone. A copy that was uploaded keeps the old one. */
+    fun renamed(from: File, to: File)
+
     /** Top bar entry that opens the cloud settings. */
     @Composable
     fun TopBarAction()
 
-    /** A short status for a document row ("In Drive"), or null. */
+    /** A short status for a document row ("Uploaded to Drive"), or null. */
     @Composable
     fun statusText(file: File): String?
 
