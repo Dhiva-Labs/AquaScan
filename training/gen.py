@@ -659,6 +659,34 @@ def draw_dark(rng, img, h, w, page):
     return out + glow[..., None] * (tone if rng.random() < .5 else rng.uniform(.8, 1.05, 3))
 
 
+def draw_rim(rng, img, h, w, page, back):
+    """The table ends close to the page and something else begins, often brighter and in line with
+    the page. The strip of table in between is easily taken for a dark part of the page."""
+    c = [page[i] for i in (0, GW - 1, GW + GH - 2, 2 * GW + GH - 3)]
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    first = int(rng.integers(4))
+    for i in range(1 if rng.random() < .7 else 2):
+        a, b = c[(first + i) % 4], c[(first + i + 1) % 4]
+        ang = np.arctan2(*(b - a)[::-1]) + rng.normal(0, .05 if rng.random() < .7 else .25)
+        n = np.array([-np.sin(ang), np.cos(ang)])
+        n = n * (np.sign(n @ (a + b - 2 * page.mean(0))) or 1)
+        reach = float((page @ n).max())
+        room = float(max(q @ n for q in np.array([[0, 0], [w, 0], [w, h], [0, h]], float))) - reach
+        if room < .03 * w:
+            continue
+        d = xx * n[0] + yy * n[1] - reach - rng.uniform(.1, .95) * min(room, .4 * w)
+        if rng.random() < .6:
+            far = np.ones((h, w, 3), np.float32) * _colour(rng) * rng.uniform(.4, 1.3) + (_noise(rng, h, w, (rng.uniform(4, 60), rng.uniform(4, 60)))[..., None] - .5) * rng.uniform(0, 40)
+        else:
+            far = back.patch(rng, h, w).astype(np.float32) * rng.uniform(.4, 1.5)
+        s = rng.uniform(.6, 5)
+        m = np.clip(d / s + .5, 0, 1)[..., None]
+        img = img * (1 - m) + far * m
+        if rng.random() < .4:     # the rim itself, lit or in the shade
+            img = img + (np.exp(-(d / (s + rng.uniform(.5, 3))) ** 2) * rng.uniform(-50, 70))[..., None]
+    return np.clip(img, 0, 255)
+
+
 def dark_sides(t):
     """How much of each side of a printed page is dark: top, right, bottom, left."""
     g = t.mean(-1)
@@ -844,6 +872,7 @@ class Generator:
         self.sheets = RealSheets(textures)
         self.pages = [self.new_page(rng) for _ in range(bank)]
         self.desks = .3       # share of scenes with a desk's edges in view
+        self.dark = .2        # share of pages on a dark table
         self.close = .45      # share of pages that fill the photo, as in an ordinary scan
         self.photos = False   # also return the scene at the size it was drawn, for tests
 
@@ -968,8 +997,12 @@ class Generator:
             img = draw_under(rng, img, h, w, self.tex, ring)
         if rng.random() < .1:
             img = draw_window(rng, img, h, w, rng.random() < .5)
-        elif rng.random() < .16:
+        elif rng.random() < self.dark:
             img = draw_dark(rng, img, h, w, ring)
+            if rng.random() < .5:
+                img = draw_rim(rng, img, h, w, ring, self.back)
+        elif rng.random() < .07:
+            img = draw_rim(rng, img, h, w, ring, self.back)
         if real is None:
             N = _normals(Q)
             ldir = np.array([rng.normal(0, .7), rng.normal(0, .7), 1.0])
