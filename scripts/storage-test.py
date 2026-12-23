@@ -70,6 +70,16 @@ def screen() -> str:
     return ""
 
 
+def texts() -> list[str]:
+    """What is on the screen, and where."""
+    found = []
+    for n in re.findall(r"<node [^>]*>", screen()):
+        text = re.search(r' text="([^"]+)"', n) or re.search(r' content-desc="([^"]+)"', n)
+        if text:
+            found.append(re.search(r'bounds="([^"]*)"', n)[1] + " " + text[1])
+    return found
+
+
 def what_the_app_does() -> None:
     """For the log of a failed run: what the app reported, and where its threads are."""
     pid = adb("shell", f"pidof {PKG}", ok=False).decode().strip()
@@ -221,8 +231,18 @@ def main() -> None:
 
     tap("Save PDF")
     check("the sheet opens", until(lambda: "Page size" in screen(), 30))
+    before = texts()
     tap("Save PDF")  # the button of the sheet
-    check("the scan is saved", until(lambda: len(files("files/documents")) == 2, 180), files("files/documents"))
+    closed = until(lambda: "Page size" not in (screen() or "Page size"), 20)
+    check("the sheet closes", closed, [before, texts()])
+    is_saved = until(lambda: len(files("files/documents")) == 2, 180 if closed else 5)
+    if not closed:
+        tap("Save PDF")
+        time.sleep(15)
+        print("after a second tap:", texts(), files("files/documents"))
+    check("the scan is saved", is_saved, [files("files/documents"), texts()])
+    if not is_saved:
+        what_the_app_does()
     new = next((f for f in files("files/documents") if f != "Old.pdf"), None)
     check("the photo is deleted after saving", until(lambda: not files("files/originals"), 20), files("files/originals"))
     check("no temporary file is left", not files("files/scratch"), files("files/scratch"))
