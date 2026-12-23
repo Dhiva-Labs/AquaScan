@@ -20,7 +20,7 @@ import subprocess
 import sys
 import time
 
-from phone import WORDS, Failed, adb, camera_is_open, has_camera, only_on_an_emulator, put_picture, tile
+from phone import WORDS, Failed, adb, camera_is_open, has_camera, only_on_an_emulator, put_picture, tile, touch
 
 OUT = pathlib.Path("smoke")
 
@@ -105,7 +105,7 @@ class Walk:
             if re.search(pattern(confirm), xml):
                 self.tap(confirm)
             else:
-                adb("shell", "input tap {} {}".format(*place))
+                touch(*place) if attempt % 2 else adb("shell", "input tap {} {}".format(*place))
                 attempt += 1
             time.sleep(2)
             xml = self.screen() or xml
