@@ -482,12 +482,17 @@ SidePts side_points(const Ring& r, int i, int j) {
     return s;
 }
 
+// The edge of the photo that is nearest to a point: left, right, top, bottom.
+int edge_near(V p) {
+    const double d[4] = {p.x, MW - p.x, p.y, MH - p.y};
+    return static_cast<int>(std::min_element(d, d + 4) - d);
+}
+
 // Direction and position of a side close to one of its ends. Where the page
 // runs out of the photo, that is the photo's border.
 bool end_line(const SidePts& s, bool start, V* at, V* dir) {
     if (s.all_cut()) {
-        const double d[4] = {s.border.x, MW - s.border.x, s.border.y, MH - s.border.y};
-        const int k = static_cast<int>(std::min_element(d, d + 4) - d);
+        const int k = edge_near(s.border);
         *at = k == 0 ? V{0, s.border.y} : k == 1 ? V{MW, s.border.y} : k == 2 ? V{s.border.x, 0} : V{s.border.x, MH};
         *dir = k < 2 ? V{0, 1} : V{1, 0};
         return true;
@@ -509,9 +514,10 @@ bool end_line(const SidePts& s, bool start, V* at, V* dir) {
     const double th = 0.5 * std::atan2(2 * b, a - d);
     *at = {mx, my};
     *dir = {std::cos(th), std::sin(th)};
-    if (c < 12) return true;
     // A bent side goes on in the direction it has at the end, not in that of
-    // the whole piece.
+    // the whole piece. Next to the photo's edge the end is not to be trusted:
+    // there the network rounds the outline off.
+    if (c < 12 || depth(p[start ? skip : n - 1 - skip]) < 3) return true;
     const V along = *dir, across{-along.y, along.x};
     Fit fit(3);
     double end = 0, last = 0;
@@ -599,15 +605,23 @@ PageOutline page_from_maps(const float* maps, float score, int width, int height
             const V x = crossing(pa, da, pb, db, &ok);
             const double out_by = -depth(x);
             if (ok && out_by > 0.16 * MH) {
+                // Unless both leave through the same edge: that edge can only be one side.
+                // Then there is a corner out there, and enough of its sides to tell where.
+                if (std::min(before.p.size(), after.p.size()) >= 12 && !before.on_border.empty() && !after.on_border.empty() &&
+                    edge_near(before.border) == edge_near(after.border) && out_by < 0.25 * MH) {
+                    corner[i] = x;
+                    continue;
+                }
                 for (SidePts* sp : {&before, &after})
                     if (!sp->on_border.empty() && !sp->all_cut()) { sp->p.clear(); again = true; }
                 continue;
             }
+            // Next to a side that is the photo's border, the crossing lies on the border, give or take a rounding.
             // Close to the photo's border only half of the corner's spot is visible,
             // so its centre says little.
             const bool half = peak && depth(peak->at) < 3;
             if (ok && before.all_cut() && after.all_cut()) corner[i] = x;
-            else if (ok && (out_by > 0 || len(x - at) < 5) && (!peak || half || len(x - peak->at) < 1.6)) corner[i] = x;
+            else if (ok && (out_by > -0.01 || len(x - at) < 5) && (!peak || half || len(x - peak->at) < 1.6)) corner[i] = x;
             else if (peak) corner[i] = peak->at;
         }
         if (!again) break;
