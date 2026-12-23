@@ -406,8 +406,33 @@ class DriveTest {
         until("C") { sync.state(c) == UploadState.Uploaded }
         sync.uploadAll()
         until("all") { sync.states.value.values.all { it == UploadState.Uploaded } && sync.states.value.size == 2 }
-        assertEquals(listOf("B.pdf", "C.pdf"), google.namesOf("alice"))
+        assertEquals(listOf("B.pdf", "C.pdf"), google.namesOf("alice"), "requests: ${google.requests}")
         until("written") { start().run { until("read") { states.value.isNotEmpty() }; states.value.size } == 2 }
+    }
+
+    @Test
+    fun aRecordThatCouldNotBeWrittenDoesNotLeadToASecondCopy() {
+        var sync = start()
+        sync.signIn()
+        google.before = { r -> if (r.method == "PUT") storageWorks = false }
+        val f = document("A.pdf", bytes(3000))
+        sync.documentSaved(f)
+        until("upload") { sync.state(f) == UploadState.Uploaded }
+        sync = start()
+        google.before = {}
+        storageWorks = true
+        sync.uploadAll()
+        until("the check") { sync.state(f) == UploadState.Uploaded }
+        assertEquals(1, google.files.size, "requests: ${google.requests}")
+
+        // The app stays open this time: it is written as soon as that works again.
+        google.before = { r -> if (r.method == "PUT") storageWorks = false }
+        val g = document("B.pdf", bytes(3000))
+        sync.documentSaved(g)
+        until("upload") { sync.state(g) == UploadState.Uploaded }
+        google.before = {}
+        storageWorks = true
+        until("written") { runCatching { stored(g.name).getString("state") }.getOrNull() == "Uploaded" }
     }
 
     @Test

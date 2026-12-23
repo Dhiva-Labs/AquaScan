@@ -18,7 +18,7 @@ import kotlin.concurrent.thread
 
 internal class Request(val method: String, val path: String, val query: Map<String, String>, val headers: Map<String, String>, val body: ByteArray, val complete: Boolean) {
     val form: Map<String, String> get() = params(String(body))
-    override fun toString() = "$method $path"
+    override fun toString() = "$method $path${headers["content-range"]?.let { " $it" }.orEmpty()}"
 }
 
 internal class Reply(val code: Int, val body: String = "{}", val headers: Map<String, String> = emptyMap())

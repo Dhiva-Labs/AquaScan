@@ -19,6 +19,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -103,6 +104,9 @@ class DriveSync internal constructor(
     /** The records on disk cannot be opened right now and must not be replaced. Only touched on [serial]. */
     private var unread = true
 
+    /** How often in a row the records could not be written. Only touched on [serial]. */
+    private var saveFailures = 0
+
     /** The sign-in the user is waiting for. Whoever takes it away under [signIn] decides how it ends. */
     private var pending: DriveAuth.Pending? = null
     private val signIn = Any()
@@ -132,8 +136,8 @@ class DriveSync internal constructor(
     private fun queued(old: Entry?, modified: Long): Entry = when {
         old == null || old.modified != modified -> newEntry(modified, auto = false)
         old.state == UploadState.Uploading -> old.copy(auto = false)
-        // The checksum and the Drive id stay: a copy that is still there is not sent again.
-        else -> old.copy(state = UploadState.Queued, auto = false, session = null, error = null, retryAt = 0, attempts = 0)
+        // The Drive id and the session stay: a copy that is there already, or partly, is not sent again.
+        else -> old.copy(state = UploadState.Queued, auto = false, error = null, retryAt = 0, attempts = 0)
     }
 
     private fun newEntry(modified: Long, auto: Boolean) = Entry(UUID.randomUUID().toString(), UploadState.Queued, modified, auto)
@@ -401,6 +405,8 @@ class DriveSync internal constructor(
             it.copy(
                 state = UploadState.Failed, error = describe(e, "This document cannot be read"), attempts = n,
                 retryAt = if (n >= 10) 0 else System.currentTimeMillis() + backoff(kotlin.math.abs(n)),
+                // If the user asks again after that, it starts over.
+                session = if (n >= 10) null else it.session,
             )
         }
     }
@@ -560,8 +566,8 @@ class DriveSync internal constructor(
 
     /**
      * Encrypted like the documents: the records hold their names and the
-     * addresses of open uploads. When it cannot be written (a full disk), the
-     * next change tries again.
+     * addresses of open uploads. When it cannot be written (a full disk, busy
+     * secure storage), it is tried again later.
      */
     private fun save(m: Map<String, Entry>) {
         val j = JSONObject()
@@ -574,10 +580,19 @@ class DriveSync internal constructor(
                     .put("confirmed", e.confirmed),
             )
         }
-        runCatching {
+        val saved = runCatching {
             stateFile.parentFile?.mkdirs()
             val tmp = vault.seal { j.toString().byteInputStream() }
-            if (!tmp.renameTo(stateFile)) tmp.delete()
+            tmp.renameTo(stateFile).also { if (!it) tmp.delete() }
+        }.getOrDefault(false)
+        if (saved) {
+            saveFailures = 0
+            return
+        }
+        val n = ++saveFailures
+        scope.launch {
+            delay(backoff(n))
+            withContext(serial) { if (n == saveFailures) save(entries.value) }
         }
     }
 }
