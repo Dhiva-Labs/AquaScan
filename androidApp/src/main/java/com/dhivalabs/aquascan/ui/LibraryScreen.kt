@@ -700,11 +700,11 @@ private fun DocMenu(expanded: Boolean, dismiss: () -> Unit, a: DocActions) {
         item(R.drawable.ic_download, R.string.action_save_to_device, a.save)
         // As they were when the menu opened: rows that move under the finger are easily mistaken.
         val upload = a.cloud?.menu(a.file).orEmpty()
-        remember { upload }.forEach { (label, action) ->
+        remember { upload }.forEach { row ->
             DropdownMenuItem(
-                text = { Text(label) },
-                leadingIcon = { Ic(R.drawable.ic_open, null) },
-                onClick = { dismiss(); action() },
+                text = { Text(row.label) },
+                leadingIcon = { Ic(row.icon, null) },
+                onClick = { dismiss(); row.action() },
             )
         }
         item(R.drawable.ic_delete, R.string.action_delete, a.delete)

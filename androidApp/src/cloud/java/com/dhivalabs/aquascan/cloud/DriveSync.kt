@@ -195,10 +195,10 @@ class DriveSync internal constructor(
     }
 
     @Composable
-    override fun menu(file: File): List<Pair<String, () -> Unit>> {
+    override fun menu(file: File): List<CloudMenuItem> {
         val state = entryOf(file)?.state
-        val upload = stringResource(R.string.drive_upload) to { upload(file) }
-        val cancel = stringResource(R.string.drive_cancel_upload) to { cancel(file) }
+        val upload = CloudMenuItem(stringResource(R.string.drive_upload), R.drawable.ic_upload) { upload(file) }
+        val cancel = CloudMenuItem(stringResource(R.string.drive_cancel_upload), R.drawable.ic_close) { cancel(file) }
         return when (state) {
             null, UploadState.Uploaded -> listOf(upload)
             UploadState.Queued, UploadState.Uploading -> listOf(cancel)

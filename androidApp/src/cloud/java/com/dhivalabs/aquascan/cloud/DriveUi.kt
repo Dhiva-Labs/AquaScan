@@ -74,7 +74,7 @@ private fun DriveDialog(sync: DriveSync, close: () -> Unit) {
                     val waiting = states.values.count { it != UploadState.Uploaded }
                     if (waiting > 0) {
                         Text(pluralStringResource(R.plurals.drive_waiting_for_sign_in, waiting, waiting))
-                        TextButton(onClick = sync::cancelWaiting) { Text(stringResource(R.string.drive_cancel_waiting)) }
+                        TextButton(onClick = sync::cancelWaiting) { Text(pluralStringResource(R.plurals.drive_cancel_waiting, waiting)) }
                     }
                     AutoUpload(auto, sync::setAutoUpload)
                     if (signingIn) {
