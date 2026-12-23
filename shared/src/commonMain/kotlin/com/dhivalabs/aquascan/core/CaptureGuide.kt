@@ -10,38 +10,49 @@ import kotlin.math.sqrt
 /**
  * A small picture of a page, [SIDE] x [SIDE] brightness values from 0 to 1, to
  * tell whether the camera still sees the page it has captured. Compares the
- * pattern of lines and gaps, not the light: two pages of the same book look
- * different, one page under another lamp does not. Two copies of a printed
- * form with other entries look the same.
+ * pattern of print and gaps, not the light: one page under another lamp looks
+ * the same. Two pages with lines in the same places differ in the words on
+ * them; two copies of a printed form with few entries can look the same.
  */
 class PageLook(cells: FloatArray) {
-    // How much each cell differs from its surroundings.
-    private val v: FloatArray
+    // Where there is print and where there is none, in cells of double size.
+    private val layout: FloatArray
+
+    // The words: what is left without the pattern of lines and columns, which pages of one kind share.
+    private val words: FloatArray
+    private val wordiness: Float
 
     init {
         require(cells.size == SIDE * SIDE)
-        v = FloatArray(cells.size)
-        for (y in 0 until SIDE) for (x in 0 until SIDE) {
-            var sum = 0f
-            for (j in -AROUND..AROUND) for (i in -AROUND..AROUND) {
-                sum += cells[(y + j).coerceIn(0, SIDE - 1) * SIDE + (x + i).coerceIn(0, SIDE - 1)]
-            }
-            val mean = sum / ((2 * AROUND + 1) * (2 * AROUND + 1))
-            v[y * SIDE + x] = cells[y * SIDE + x] / max(mean, 0.05f) - 1
-        }
+        layout = relief(
+            FloatArray(HALF * HALF) {
+                val i = it / HALF * 2 * SIDE + it % HALF * 2
+                (cells[i] + cells[i + 1] + cells[i + SIDE] + cells[i + SIDE + 1]) / 4
+            },
+            HALF,
+        )
+        val fine = relief(cells, SIDE)
+        val rows = means(fine, SIDE, REACH, 1)
+        val columns = means(fine, SIDE, REACH, SIDE)
+        val both = means(rows, SIDE, REACH, SIDE)
+        words = FloatArray(fine.size) { fine[it] - rows[it] - columns[it] + both[it] }
+        var sum = 0f
+        for (x in words) sum += x * x
+        wordiness = sum
     }
 
     /**
-     * Near 1 for the same page, near 0 for unrelated ones, whichever way up
-     * the page is and with a hand over part of it. Two blank pages count as the same.
+     * How well the layouts match: near 1 for the same page, near 0 for unrelated ones, whichever
+     * way up the page is and with a hand over part of it. Two blank pages count as the same.
      */
-    fun similarity(o: PageLook): Float = match(o).first
+    fun similarity(o: PageLook): Float = (0 until 4).maxOf { layoutMatch(o, it).middle }
 
+    /** From the most to the least alike. */
     enum class Likeness {
         /** The same page, or another copy of it. */
         SAME,
 
-        /** Alike, but not everywhere: other handwriting on the same form, or a hand over the page. */
+        /** Alike, but not everywhere: other words in the same places, or a hand over the page. */
         IN_PART,
 
         /** Another page. */
@@ -49,48 +60,82 @@ class PageLook(cells: FloatArray) {
     }
 
     fun compare(o: PageLook): Likeness {
-        val (middle, low) = match(o)
-        return if (middle < SAME) Likeness.OTHER else if (low < PART) Likeness.IN_PART else Likeness.SAME
-    }
-
-    // How well the blocks match at the best of a few positions: the middle one, and the worst (of many, the second worst).
-    private fun match(o: PageLook): Pair<Float, Float> {
-        val scores = FloatArray((SIDE / BLOCK) * (SIDE / BLOCK))
-        var best = 0f
-        var low = 0f
+        var best = Likeness.OTHER
         for (turns in 0 until 4) {
-            for (dy in -1..1) for (dx in -1..1) {
-                val n = blocks(o, turns, dx, dy, scores)
-                val middle = if (n < 2) 1f else (scores[(n - 1) / 2] + scores[n / 2]) / 2
-                if (middle > best) {
-                    best = middle
-                    low = if (n < 2) 1f else scores[if (n > 6) 1 else 0]
-                }
-            }
-            if (best >= SAME) break
+            best = minOf(best, compare(o, turns))
+            if (best == Likeness.SAME) break
         }
-        return best to low
+        return best
     }
 
-    // Scores of the blocks with something on them, lowest first. Returns how many there are.
-    private fun blocks(o: PageLook, turns: Int, dx: Int, dy: Int, scores: FloatArray): Int {
-        var n = 0
-        for (by in 0 until SIDE step BLOCK) for (bx in 0 until SIDE step BLOCK) {
+    private fun compare(o: PageLook, turns: Int): Likeness {
+        val l = layoutMatch(o, turns)
+        // Out of focus, or on a page with little print, there are no words to compare.
+        val w = if (minOf(wordiness, o.wordiness) < BLURRED * max(wordiness, o.wordiness)) null else wordMatch(o, turns, 2 * l.dx, 2 * l.dy)
+        return when {
+            w == null || w.blocks < 2 -> if (l.middle < SAME_LAYOUT) Likeness.OTHER else if (l.low < SAME_PART) Likeness.IN_PART else Likeness.SAME
+            w.middle < OTHER_WORDS -> Likeness.OTHER
+            w.middle < SAME_WORDS || w.low < SAME_IN_BLOCK -> Likeness.IN_PART
+            else -> Likeness.SAME
+        }
+    }
+
+    /** How well the blocks match: the middle one, and the worst (of many, the second worst). */
+    private class Match(val middle: Float, val low: Float, val blocks: Int, val dx: Int, val dy: Int)
+
+    /** At the best of a few positions, as the page is never found in exactly the same place. */
+    private fun layoutMatch(o: PageLook, turns: Int): Match {
+        var best: Match? = null
+        for (dy in -1..1) for (dx in -1..1) {
+            val m = match(blocks(layout, o.layout, HALF, turns, dx, dy, 2 * NOISE), dx, dy)
+            if (best == null || m.middle > best.middle) best = m
+        }
+        return best!!
+    }
+
+    /** Around [atX], [atY]. Each block may lie one more cell aside, as paper bends. */
+    private fun wordMatch(o: PageLook, turns: Int, atX: Int, atY: Int): Match {
+        val around = List(25) { blocks(words, o.words, SIDE, turns, atX + it % 5 - 2, atY + it / 5 - 2, NOISE) }
+        var best: Match? = null
+        for (dy in 1..3) for (dx in 1..3) {
+            val scores = FloatArray(around[0].size) { b ->
+                val near = List(9) { around[(dy + it / 3 - 1) * 5 + dx + it % 3 - 1][b] }
+                // A block with so little print that it counts only at some positions says nothing.
+                if (Float.NEGATIVE_INFINITY in near) Float.NEGATIVE_INFINITY else near.max()
+            }
+            val m = match(scores, dx, dy)
+            if (best == null || m.middle > best.middle) best = m
+        }
+        return best!!
+    }
+
+    private fun match(scores: FloatArray, dx: Int, dy: Int): Match {
+        scores.sort()
+        val empty = scores.count { it == Float.NEGATIVE_INFINITY }
+        val n = scores.size - empty
+        if (n < 2) return Match(1f, 1f, n, dx, dy)
+        return Match((scores[empty + (n - 1) / 2] + scores[empty + n / 2]) / 2, scores[empty + if (n > 6) 1 else 0], n, dx, dy)
+    }
+
+    /** How well each of 4 x 4 blocks matches; negative infinity where nothing is printed, that is, nothing stronger than [faint]. */
+    private fun blocks(p: FloatArray, q: FloatArray, side: Int, turns: Int, dx: Int, dy: Int, faint: Float): FloatArray {
+        val size = side / 4
+        return FloatArray(16) { block ->
             var aa = 0f
             var bb = 0f
             var ab = 0f
             var count = 0
-            for (y in by until by + BLOCK) for (x in bx until bx + BLOCK) {
+            for (y in block / 4 * size until (block / 4 + 1) * size) for (x in block % 4 * size until (block % 4 + 1) * size) {
                 val u = x + dx
                 val w = y + dy
-                if (u < 0 || w < 0 || u >= SIDE || w >= SIDE) continue
-                val a = v[y * SIDE + x]
-                val b = o.v[
+                if (u < 0 || w < 0 || u >= side || w >= side) continue
+                val a = p[y * side + x]
+                val b = q[
                     when (turns) {
-                        0 -> w * SIDE + u
-                        1 -> (SIDE - 1 - u) * SIDE + w
-                        2 -> (SIDE - 1 - w) * SIDE + SIDE - 1 - u
-                        else -> u * SIDE + SIDE - 1 - w
+                        0 -> w * side + u
+                        1 -> (side - 1 - u) * side + w
+                        2 -> (side - 1 - w) * side + side - 1 - u
+                        else -> u * side + side - 1 - w
                     },
                 ]
                 aa += a * a
@@ -99,30 +144,55 @@ class PageLook(cells: FloatArray) {
                 count++
             }
             val noise = NOISE * NOISE * count
-            if (max(aa, bb) > 4 * noise) scores[n++] = ab / sqrt((aa + noise) * (bb + noise))
+            if (max(aa, bb) > faint * faint * count) ab / sqrt((aa + noise) * (bb + noise)) else Float.NEGATIVE_INFINITY
         }
-        scores.sort(0, n)
-        return n
     }
 
-    override fun equals(other: Any?) = other is PageLook && v.contentEquals(other.v)
+    override fun equals(other: Any?) = other is PageLook && words.contentEquals(other.words) && layout.contentEquals(other.layout)
 
-    override fun hashCode() = v.contentHashCode()
+    override fun hashCode() = 31 * layout.contentHashCode() + words.contentHashCode()
 
     companion object {
-        const val SIDE = 32
-        private const val BLOCK = 8
+        const val SIDE = 64
+        private const val HALF = SIDE / 2
         private const val AROUND = 2
+        private const val REACH = 5
 
         /** Differences up to this are grain, not print. */
         private const val NOISE = 0.012f
 
-        // Between 0.57 and 1 for the same page of text, moved, half in shadow
-        // or partly covered; below 0.5 for other pages of the same book.
-        private const val SAME = 0.55f
+        /** With less than this share of the other's detail, a picture is out of focus or the page blank. */
+        private const val BLURRED = 0.15f
 
-        // The worst blocks of the same page never matched worse than 0.45.
-        private const val PART = 0.35f
+        // Measured on 240 rendered pages, each photographed again from the same place, from another
+        // one, under a hand, and next to a page with lines in the same places but other words.
+        // The words match by 0.5 to 1 on the same page, from 0.38 when the phone has moved much,
+        // and by 0.1 to 0.2 on other pages; forms with other entries by 0.2 to 0.45.
+        private const val SAME_WORDS = 0.42f
+        private const val OTHER_WORDS = 0.3f
+        private const val SAME_IN_BLOCK = 0.2f
+
+        // The layout matches by 0.57 to 1 on the same page, also out of focus.
+        private const val SAME_LAYOUT = 0.55f
+        private const val SAME_PART = 0.35f
+
+        /** How much each cell differs from its surroundings. */
+        private fun relief(cells: FloatArray, side: Int): FloatArray {
+            val mean = means(means(cells, side, AROUND, 1), side, AROUND, side)
+            return FloatArray(cells.size) { cells[it] / max(mean[it], 0.05f) - 1 }
+        }
+
+        /** Means over [reach] cells to both sides, along the rows ([step] 1) or the columns ([step] is the side). */
+        private fun means(v: FloatArray, side: Int, reach: Int, step: Int): FloatArray {
+            val other = if (step == 1) side else 1
+            val out = FloatArray(v.size)
+            for (line in 0 until side) for (i in 0 until side) {
+                var sum = 0f
+                for (k in i - reach..i + reach) sum += v[line * other + k.coerceIn(0, side - 1) * step]
+                out[line * other + i * step] = sum / (2 * reach + 1)
+            }
+            return out
+        }
     }
 }
 

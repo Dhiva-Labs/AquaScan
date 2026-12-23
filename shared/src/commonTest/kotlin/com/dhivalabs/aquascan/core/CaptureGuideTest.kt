@@ -22,14 +22,19 @@ class CaptureGuideTest {
     private var now = 10_000L
 
     private fun cells(page: Int, noise: Float = 0.02f): FloatArray {
+        // Patches of two by two cells, about as large as words.
         val r = Random(page)
-        return FloatArray(PageLook.SIDE * PageLook.SIDE) { 0.5f + 0.4f * r.nextFloat() + noise * (random.nextFloat() - 0.5f) }
+        val n = PageLook.SIDE / 2
+        val patches = FloatArray(n * n) { r.nextFloat() }
+        return FloatArray(PageLook.SIDE * PageLook.SIDE) {
+            0.5f + 0.4f * patches[it / PageLook.SIDE / 2 * n + it % PageLook.SIDE / 2] + noise * (random.nextFloat() - 0.5f)
+        }
     }
 
     private fun look(page: Int, noise: Float = 0.02f) = PageLook(cells(page, noise))
 
     /** The page with a hand over its lower right quarter, or with other handwriting in that place. */
-    private fun covered(page: Int, share: Int = 16, by: (Int) -> Float = { 0.3f }): PageLook {
+    private fun covered(page: Int, share: Int = PageLook.SIDE / 2, by: (Int) -> Float = { 0.3f }): PageLook {
         val c = cells(page)
         for (y in PageLook.SIDE - share until PageLook.SIDE) for (x in PageLook.SIDE - share until PageLook.SIDE) c[y * PageLook.SIDE + x] = by(y * PageLook.SIDE + x)
         return PageLook(c)
@@ -155,7 +160,7 @@ class CaptureGuideTest {
         assertNotNull(run(3500) { page(id = 1, dx = 8f) })
         // Exchanged in place, only some of the entries are different.
         val other = Random(77)
-        val entries = FloatArray(1024) { 0.5f + 0.4f * other.nextFloat() }
+        val entries = FloatArray(PageLook.SIDE * PageLook.SIDE) { 0.5f + 0.4f * other.nextFloat() }
         assertNotNull(run(3500) { page(dx = 8f).copy(look = covered(1) { entries[it] }) })
     }
 
@@ -195,7 +200,7 @@ class CaptureGuideTest {
         assertNotNull(run(1500) { page() })
         assertNull(run(600) { page().copy(look = covered(1)) })
         assertNull(run(3000) { page() })
-        assertNull(run(600) { page().copy(look = covered(1, 28)) }, "nearly all of it")
+        assertNull(run(600) { page().copy(look = covered(1, PageLook.SIDE * 7 / 8)) }, "nearly all of it")
         assertNull(run(5000) { page() })
         assertEquals(Status.CAPTURED, guide.status)
     }
@@ -369,6 +374,52 @@ class CaptureGuideTest {
         for (i in a.indices) assertEquals(a[i], b[i], 1f)
     }
 
+    /** Lines in the same places on every page, with the words of page [id] on them; [blur] evens out neighbours. */
+    private fun written(id: Int, blur: Int = 0, turned: Boolean = false): PageLook {
+        val n = PageLook.SIDE
+        val r = Random(id)
+        var c = FloatArray(n * n) { 0.9f }
+        for (line in 4 until n - 4 step 3) {
+            if (line % 8 == 0) continue  // between two paragraphs
+            var x = 4
+            while (x < n - 6) {
+                val end = minOf(n - 5, x + r.nextInt(2, 7))
+                for (i in x until end) for (y in 0..1) c[(line + y) * n + i] = 0.55f + 0.1f * r.nextFloat()
+                x = end + 1
+            }
+        }
+        repeat(blur) {
+            val o = c
+            c = FloatArray(n * n) { i ->
+                val at = { dx: Int, dy: Int -> o[(i / n + dy).coerceIn(0, n - 1) * n + (i % n + dx).coerceIn(0, n - 1)] }
+                (at(0, 0) + at(-1, 0) + at(1, 0) + at(0, -1) + at(0, 1)) / 5
+            }
+        }
+        val upright = c
+        return PageLook(FloatArray(n * n) { (if (turned) upright[(n - 1 - it % n) * n + it / n] else upright[it]) + 0.01f * (random.nextFloat() - 0.5f) })
+    }
+
+    @Test
+    fun pagesWithTheSameLinesDifferInTheirWords() {
+        for (id in 1..20) {
+            assertTrue(written(id).similarity(written(id + 50)) > 0.55f, "the lines of page $id are in the same places")
+            assertEquals(PageLook.Likeness.OTHER, written(id).compare(written(id + 50)), "page $id")
+            assertEquals(PageLook.Likeness.OTHER, written(id).compare(written(id + 50, turned = true)), "page $id, turned")
+            assertEquals(PageLook.Likeness.SAME, written(id).compare(written(id)), "page $id")
+            assertEquals(PageLook.Likeness.SAME, written(id).compare(written(id, turned = true)), "page $id, turned")
+            assertEquals(PageLook.Likeness.SAME, written(id).compare(written(id, blur = 1)), "page $id, out of focus")
+            assertEquals(PageLook.Likeness.SAME, written(id).compare(written(id, blur = 4)), "page $id, far out of focus")
+        }
+    }
+
+    @Test
+    fun theNextPageOfNotesInTheSamePlaceIsCaptured() {
+        assertNotNull(run(1500) { page().copy(look = written(1)) })
+        assertNull(run(3000) { page().copy(look = written(1)) })
+        assertNotNull(run(2500) { page().copy(look = written(2)) }, "the sheet on top was pulled off")
+        assertNull(run(4000) { page().copy(look = written(2)) })
+    }
+
     @Test
     fun looksTellPagesApart() {
         assertTrue(look(1).similarity(look(1)) > 0.95f)
@@ -379,9 +430,10 @@ class CaptureGuideTest {
         // Weaker light and a shadow over one half do not matter.
         val c = cells(9)
         assertTrue(PageLook(c).similarity(PageLook(FloatArray(c.size) { 0.6f * c[it] })) > 0.99f)
-        assertEquals(PageLook.Likeness.SAME, PageLook(c).compare(PageLook(FloatArray(c.size) { if (it % PageLook.SIDE > 15) 0.5f * c[it] else c[it] })))
-        // Found one cell further to the side.
-        assertTrue(PageLook(c).similarity(PageLook(FloatArray(c.size) { c[if (it % PageLook.SIDE == 0) it else it - 1] })) > 0.9f)
+        assertEquals(PageLook.Likeness.SAME, PageLook(c).compare(PageLook(FloatArray(c.size) { if (it % PageLook.SIDE >= PageLook.SIDE / 2) 0.5f * c[it] else c[it] })))
+        // Found a little further to the side.
+        assertTrue(PageLook(c).similarity(PageLook(FloatArray(c.size) { c[if (it % PageLook.SIDE < 2) it else it - 2] })) > 0.9f)
+        for (by in 1..3) assertEquals(PageLook.Likeness.SAME, PageLook(c).compare(PageLook(FloatArray(c.size) { c[if (it % PageLook.SIDE < by) it else it - by] })), "$by cells")
         // Blank pages.
         val blank = { PageLook(FloatArray(c.size) { 0.8f + 0.02f * random.nextFloat() }) }
         assertTrue(blank().similarity(blank()) > 0.9f)
