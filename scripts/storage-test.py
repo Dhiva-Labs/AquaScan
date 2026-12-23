@@ -216,7 +216,7 @@ def main() -> None:
     nothing_readable("while scanning")
 
     tap("Save PDF")
-    time.sleep(2)
+    check("the sheet opens", until(lambda: "Page size" in screen(), 30))
     tap("Save PDF")  # the button of the sheet
     check("the scan is saved", until(lambda: len(files("files/documents")) == 2, 180), files("files/documents"))
     new = next((f for f in files("files/documents") if f != "Old.pdf"), None)
@@ -232,7 +232,8 @@ def main() -> None:
     check("a shared document is the original, byte for byte", content(f"documents/{OLD_DATE * 1000}/Old.pdf") == old)
     if new:
         pdf = content(f"documents/{saved('files/documents/' + new)}/" + new.replace(" ", "%20"))
-        check("the new PDF is complete", pdf.startswith(b"%PDF-1.7") and pdf.rstrip().endswith(b"%%EOF"), pdf[:40])
+        check("the new PDF is complete", pdf.startswith(b"%PDF-1.7") and pdf.rstrip().endswith(b"%%EOF"), pdf[:40] + b" ... " + pdf[-40:])
+        check("the PDF reader can open it, too", until(lambda: re.search(r'"1 page.{1,6}· ', screen()), 20), re.findall(r'text="([^"]+)"', screen()))
         check("it does not carry its title", b"/Title" not in pdf)
     key = "vault/" + (keys[0] if keys else "x")
     for what, path in (

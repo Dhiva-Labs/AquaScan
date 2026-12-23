@@ -147,7 +147,8 @@ jobs:
           arch: x86_64
           target: google_apis
           disable-animations: true
-          script: python3 scripts/storage-test.py apk/*.apk && python3 scripts/smoke-test.py ${{ matrix.walk }}
+          # Both run, whatever the first one finds.
+          script: python3 scripts/storage-test.py apk/*.apk; found=$?; python3 scripts/smoke-test.py ${{ matrix.walk }} && exit $found
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:

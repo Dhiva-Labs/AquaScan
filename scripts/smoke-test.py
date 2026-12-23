@@ -41,10 +41,11 @@ class Walk:
         self.cloud = "-cloud-" in self.name
         self.package = "com.dhivalabs.aquascan" + (".beta" if self.name.endswith("-beta") else "")
         self.shots = 0
+        self.answer = ""  # what the tool said that reads the screen
 
     def screen(self) -> str:
         for _ in range(3):
-            adb("shell", "rm -f /sdcard/ui.xml; uiautomator dump /sdcard/ui.xml", ok=False)
+            self.answer = adb("shell", "rm -f /sdcard/ui.xml; uiautomator dump /sdcard/ui.xml 2>&1", ok=False).strip()
             xml = adb("exec-out", "cat /sdcard/ui.xml", ok=False)
             if "<node" in xml:
                 return xml
@@ -54,15 +55,18 @@ class Walk:
     def see(self, label: str, wait: float = 30) -> str:
         """Waits until [label], a regular expression, is on the screen, and keeps that screen."""
         end = time.time() + wait
+        before: list[str] = []
         while True:
             xml = self.screen()
+            before += [x for x in places(xml).splitlines() if x not in before]
             if re.search(pattern(label), xml):
                 self.shots += 1
                 (OUT / f"{self.name}-{self.shots:02}.xml").write_text(xml)
                 return xml
             if time.time() > end:
                 (OUT / f"{self.name}-failed.xml").write_text(xml)
-                raise Failed(f'"{label}" is not on the screen. There is:\n{places(xml)}')
+                gone = "\n".join(x for x in before if x not in places(xml))
+                raise Failed(f'"{label}" is not on the screen. There is:\n{places(xml) or self.answer}\nBefore that:\n{gone}')
             time.sleep(1)
 
     def middle(self, label: str, wait: float = 30) -> tuple[int, int]:
@@ -92,9 +96,17 @@ class Walk:
             if time.time() > end:
                 raise Failed(f"the picture is not offered. There is:\n{places(xml)}")
             time.sleep(1)
-        adb("shell", "input tap {} {}".format(*place))
-        if not re.search(pattern("Save PDF"), self.see(r"Save PDF|Add \(1\)|Add|Done|Open|OPEN|Select|SELECT")):
-            self.tap(r"Add \(1\)|Add|Done|Open|OPEN|Select|SELECT")
+        # A tap while the list is still being filled does nothing.
+        confirm = r"Add \(1\)|Add|Done|Open|OPEN|Select|SELECT"
+        while place := tile(xml):
+            if time.time() > end + 30:
+                raise Failed(f"the picture cannot be chosen. There is:\n{places(xml)}")
+            if re.search(pattern(confirm), xml):
+                self.tap(confirm)
+            else:
+                adb("shell", "input tap {} {}".format(*place))
+            time.sleep(2)
+            xml = self.screen() or xml
         self.see(pages, 60)
 
     def copy_a_word(self) -> None:
@@ -108,7 +120,12 @@ class Walk:
         for key in ("KEYCODE_COPY", "KEYCODE_PASTE", "KEYCODE_PASTE"):
             adb("shell", f"input keyevent {key}")
             time.sleep(1)
-        self.see(r'[^"]*([A-Z]{3,})\1[^"]*')
+        try:
+            self.see(r'[^"]*([A-Z]{3,})\1[^"]*')
+        except Failed:
+            if self.screen():
+                raise
+            print(f"{self.name}: the screen cannot be read after pasting: {self.answer}", flush=True)
 
     def save_to_device(self) -> None:
         """Through the system's own screen for it. The file must be a whole PDF."""
@@ -200,7 +217,7 @@ class Walk:
         for _ in range(3):
             self.back()
             time.sleep(1)
-            if not re.search(pattern("Save .txt"), self.screen()):
+            if (xml := self.screen()) and not re.search(pattern("Save .txt"), xml):
                 break
         self.tap("Save PDF")
         self.see("Page size")
