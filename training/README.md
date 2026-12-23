@@ -41,14 +41,14 @@ two change together.
 
 | | |
 | --- | --- |
-| SHA-256 | `76d7d18ced309bfa8dcf7ac5df92b233759d366a267f9eb0fb57d02ae3cd89be` |
-| Photos | 50,000 generated ones |
-| Steps | 17,500 |
+| SHA-256 | `e4c3395810a8cec468fa54e6c7301381cddfa0763b6309848b9645fcd768988c` |
+| Photos | 64,500 generated ones, 1,000 of them for checking only |
+| Steps | 24,500 |
 
 Results on photos that were never used for training, found with an overlap of
 more than one half:
 
 | Real photos | Classic search | This model |
 | --- | --- | --- |
-| SmartDoc 2015, 300 frames of video on five desks | 24% | 91% |
+| SmartDoc 2015, 300 frames of video on five desks | 24% | 97% |
 | UVDoc benchmark, 50 bent and folded sheets | 64% | 94% |
