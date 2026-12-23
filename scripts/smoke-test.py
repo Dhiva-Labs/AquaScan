@@ -150,7 +150,10 @@ class Walk:
         self.see("Save as PDF")
         self.not_recordable()
         self.tap("Save PDF")
-        self.see(r"1 page.{1,6}· .*", 180)  # listed with its page, so the PDF reader could open it
+        self.see("1 document", 180)
+        # Listed with its page, so the PDF reader could open it. That line may be below the edge of the screen.
+        adb("shell", "input swipe 160 450 160 200 600")
+        self.see(r"1 page.{1,6}· .*")
 
         crashes = adb("logcat", "-b", "crash", "-d", ok=False)
         if self.package in crashes:
