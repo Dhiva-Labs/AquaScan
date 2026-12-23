@@ -114,8 +114,9 @@ fun CropScreen(vm: ScanViewModel, pageId: String) {
                                 change.consume()
                                 val (_, s) = fit()
                                 val c = quad.corners[dragging]
-                                val nx = (c.x + drag.x / (bmp.width * s)).coerceIn(0f, 1f)
-                                val ny = (c.y + drag.y / (bmp.height * s)).coerceIn(0f, 1f)
+                                // Not out of the photo, unless the page was found to go on there.
+                                val nx = (c.x + drag.x / (bmp.width * s)).coerceIn(minOf(0f, c.x), maxOf(1f, c.x))
+                                val ny = (c.y + drag.y / (bmp.height * s)).coerceIn(minOf(0f, c.y), maxOf(1f, c.y))
                                 quad = quad.withCorner(dragging, Point(nx, ny))
                                 shape = shape?.withCorner(dragging, Point(nx, ny))
                             }

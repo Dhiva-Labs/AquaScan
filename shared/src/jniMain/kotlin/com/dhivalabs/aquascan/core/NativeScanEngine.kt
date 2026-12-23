@@ -58,6 +58,7 @@ class NativeScanEngine : ScanEngine {
             search(f)
         } catch (_: Exception) {
             finder = null
+            f.close()
             classic()
         }
     }

@@ -6,6 +6,8 @@ import ai.onnxruntime.OrtSession
 import com.dhivalabs.aquascan.core.ocr.OnnxOcrModel
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.ReentrantLock
 
 /**
  * Finds the page in a photo or camera frame with a small neural network that
@@ -14,7 +16,9 @@ import java.nio.ByteOrder
  * white table, and knowing when there is no page at all.
  *
  * All buffers are allocated once and reused, so a running camera creates no
- * garbage. Calls are serialised; one finder serves the whole app.
+ * garbage. One finder serves the whole app and does one search after the
+ * other, in the order they were asked for: a photo waits for at most the
+ * camera frame that is being searched, however fast the frames come.
  */
 class PageFinder private constructor(private val session: OrtSession, /** What runs the network. */ val runtime: String) : AutoCloseable {
     private val input = direct(3 * INPUT_HEIGHT * INPUT_WIDTH)
@@ -27,6 +31,7 @@ class PageFinder private constructor(private val session: OrtSession, /** What r
     private val outputs = mapOf("maps" to mapsTensor, "page" to scoreTensor)
     private val found = FloatArray(8 + 8 * PageShape.POINTS + 3)
     private var closed = false
+    private val turn = ReentrantLock(true)
 
     /** Time the last search took, in milliseconds. */
     @Volatile var lastMillis = 0f
@@ -38,8 +43,16 @@ class PageFinder private constructor(private val session: OrtSession, /** What r
 
     fun find(image: ScanImage): Detection? = find(image.pixels, null, image.width, image.height, image.channels, image.stride)
 
-    @Synchronized
     private fun find(px: ByteArray?, buf: ByteBuffer?, w: Int, h: Int, ch: Int, stride: Int): Detection? {
+        if (!turn.tryLock(PATIENCE_S, TimeUnit.SECONDS)) throw AquaScanException("the page finder does not come back")
+        try {
+            return search(px, buf, w, h, ch, stride)
+        } finally {
+            turn.unlock()
+        }
+    }
+
+    private fun search(px: ByteArray?, buf: ByteBuffer?, w: Int, h: Int, ch: Int, stride: Int): Detection? {
         check(!closed) { "page finder is closed" }
         val start = System.nanoTime()
         check(NativeScan.pageInput(px, buf, w, h, ch, stride, input), "pageInput")
@@ -84,14 +97,18 @@ class PageFinder private constructor(private val session: OrtSession, /** What r
         if (rc != 0) throw AquaScanException("$what failed (code $rc)")
     }
 
-    @Synchronized
     override fun close() {
-        if (closed) return
-        closed = true
-        inputTensor.close()
-        mapsTensor.close()
-        scoreTensor.close()
-        session.close()
+        if (!turn.tryLock(1, TimeUnit.SECONDS)) return  // still at work, and what it works with must stay
+        try {
+            if (closed) return
+            closed = true
+            inputTensor.close()
+            mapsTensor.close()
+            scoreTensor.close()
+            session.close()
+        } finally {
+            turn.unlock()
+        }
     }
 
     companion object {
@@ -100,6 +117,9 @@ class PageFinder private constructor(private val session: OrtSession, /** What r
         private const val MAP_WIDTH = 96
         private const val MAP_HEIGHT = 128
         private const val NOT_FOUND = -2
+
+        /** A search takes milliseconds. Whoever waits this long is better off without the network. */
+        private const val PATIENCE_S = 5L
 
         /** Sides that leave the straight line by more than this share of the photo's diagonal make a bent page. */
         private const val MIN_BEND = 0.004f

@@ -97,10 +97,11 @@ object Images {
             decodeStrips(s, sample)?.let { return it }
         }
         val bmp = BitmapFactory.decodeByteArray(s.bytes, 0, s.bytes.size, options(sample))?.argb() ?: return null
+        val paper = bmp.onWhite()
         try {
-            bmp.onWhite()
-            return upright(bmp.width, bmp.height, s.turns) { NativeBitmaps.place(bmp, bmp.height, 0, bmp.height, s.turns, it) }
+            return upright(paper.width, paper.height, s.turns) { NativeBitmaps.place(paper, paper.height, 0, paper.height, s.turns, it) }
         } finally {
+            paper.recycle()
             bmp.recycle()
         }
     }
@@ -128,8 +129,9 @@ object Images {
                     if (part == null || part.config != Bitmap.Config.ARGB_8888 || part.width != w || part.height < rows) return null
                     if (part !== strip) strip?.recycle()
                     strip = part
-                    part.onWhite()
-                    rc = NativeBitmaps.place(part, rows, y, h, s.turns, dst)
+                    val paper = part.onWhite()
+                    rc = NativeBitmaps.place(paper, rows, y, h, s.turns, dst)
+                    if (paper !== part) paper.recycle()
                     y += rows
                 }
                 rc
@@ -155,9 +157,17 @@ object Images {
         return copy(Bitmap.Config.ARGB_8888, true).also { recycle() }
     }
 
-    /** Puts white paper behind a picture with transparent parts, which would turn black otherwise. */
-    private fun Bitmap.onWhite() {
-        if (hasAlpha() && isMutable) Canvas(this).drawColor(Color.WHITE, PorterDuff.Mode.DST_OVER)
+    /**
+     * Puts white paper behind a picture with transparent parts, which would
+     * turn black otherwise. A new bitmap when this one cannot be changed.
+     */
+    private fun Bitmap.onWhite(): Bitmap {
+        if (!hasAlpha()) return this
+        if (isMutable) return also { Canvas(it).drawColor(Color.WHITE, PorterDuff.Mode.DST_OVER) }
+        val paper = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        paper.eraseColor(Color.WHITE)
+        Canvas(paper).drawBitmap(this, 0f, 0f, null)
+        return paper
     }
 
     /** Lets [fill] write a [w] x [h] photo into a new RGB image that is [turns] quarter turns further. */

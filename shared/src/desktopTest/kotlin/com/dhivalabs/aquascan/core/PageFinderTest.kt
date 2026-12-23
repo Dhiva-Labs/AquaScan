@@ -3,6 +3,9 @@ package com.dhivalabs.aquascan.core
 import java.io.File
 import java.nio.ByteBuffer
 import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.sin
@@ -97,6 +100,25 @@ class PageFinderTest {
         val a = assertNotNull(engine.detect(buf, img.width, img.height, 4, stride))
         val b = assertNotNull(engine.detect(img))
         assertEquals(a, b)
+    }
+
+    @Test
+    fun aPhotoIsNotHeldUpByTheCamera() = withModel {
+        val frame = photo(480, 640, null)
+        val frames = AtomicInteger()
+        val scanning = AtomicBoolean(true)
+        val camera = List(2) { thread { while (scanning.get()) { finder!!.find(frame); frames.incrementAndGet() } } }
+        try {
+            while (frames.get() < 3) Thread.yield()
+            repeat(20) {
+                val before = frames.get()
+                finder!!.find(frame)
+                assertTrue(frames.get() - before <= 4, "${frames.get() - before} frames went first")
+            }
+        } finally {
+            scanning.set(false)
+            camera.forEach { it.join() }
+        }
     }
 
     @Test

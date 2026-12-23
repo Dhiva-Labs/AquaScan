@@ -5,6 +5,7 @@ import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.sin
+import kotlin.math.sqrt
 import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -201,6 +202,55 @@ class CaptureGuideTest {
         guide.auto = true
         val at = assertNotNull(run(2000) { page() })
         assertTrue(at >= 950, "captured after $at ms")
+    }
+
+    @Test
+    fun switchingAutoOffEmptiesTheRing() {
+        run(700) { page() }
+        assertTrue(guide.progress > 0.3f)
+        guide.auto = false
+        run(200) { page() }
+        assertEquals(0f, guide.progress)
+        assertEquals(Status.FOUND, guide.status)
+    }
+
+    @Test
+    fun aSmallPageIsAskedToComeCloser() {
+        // A card that covers [share] of the picture.
+        fun card(share: Float): Detection {
+            val x = w * sqrt(share) / 2
+            val y = h * sqrt(share) / 2
+            fun p(dx: Float, dy: Float) = Point(w / 2 + dx + 2 * random.nextFloat(), h / 2 + dy + 2 * random.nextFloat())
+            return Detection(Quad(p(-x, -y), p(x, -y), p(x, y), p(-x, y)), 0.9f, look = look(4))
+        }
+        assertNull(run(4000) { card(0.02f) })
+        assertEquals(Status.TOO_FAR, guide.status)
+        assertNotNull(run(2000) { card(0.04f) })
+    }
+
+    @Test
+    fun aDoubtfulPageIsNotCapturedButShortDoubtsDoNotMatter() {
+        run(300) { page() }
+        assertNull(run(4000) { page(confidence = 0.35f) })
+        assertEquals(Status.TOO_FAR, guide.status)
+        val at = assertNotNull(run(2500) { t -> page(confidence = if (t % 350 < 70) 0.35f else 0.8f) })
+        assertTrue(at < 1700, "captured after $at ms")
+    }
+
+    @Test
+    fun aCapturedPageThatMovesWhileItIsMissedIsNotANewOne() {
+        assertNotNull(run(1500) { page() })
+        // Slides on slowly; the finder misses it for a third of a second.
+        assertNull(run(6000) { t -> if (t in 200..520) null else page(dx = -0.3f * minOf(t, 600L)) })
+    }
+
+    @Test
+    fun aHandBeforeAGapDoesNotMakeTheCapturedPageNew() {
+        assertNotNull(run(1500) { page() })
+        run(700) { page(id = 9) }  // a hand over all of it
+        run(560) { null }
+        val at = run(5000) { page() }
+        assertTrue(at == null || at > 2300, "captured again after $at ms")
     }
 
     @Test

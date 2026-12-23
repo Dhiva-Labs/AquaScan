@@ -142,7 +142,10 @@ class CaptureGuide(var holdMs: Long) {
         /** A page, but part of it is outside the picture. */
         PARTLY_VISIBLE,
 
-        /** A whole page. With auto capture on, [progress] runs to 1 while it is held still. */
+        /** A page too far away to be captured well, or not clearly a page yet. */
+        TOO_FAR,
+
+        /** A whole page, near enough. With auto capture on, [progress] runs to 1 while it is held still. */
         FOUND,
 
         /** This page has been captured; waiting for another one. */
@@ -152,8 +155,8 @@ class CaptureGuide(var holdMs: Long) {
     /** Automatic capture on or off. */
     var auto = true
         set(value) {
-            // The tap that switches it on shakes the phone: hold from there.
-            if (value && !field) restartHold()
+            // The tap that switches it on shakes the phone: hold from there. Off, nothing fills up any more.
+            if (value != field) restartHold()
             field = value
         }
 
@@ -189,6 +192,7 @@ class CaptureGuide(var holdMs: Long) {
     private var armed = true
     private var capturing = false
     private var look: PageLook? = null
+    private var sureness = 0f  // confidence of the last frames, evened out
 
     // The page of the last photo, until another one has clearly taken its place.
     private var capturedOutline: FloatArray? = null
@@ -237,7 +241,7 @@ class CaptureGuide(var holdMs: Long) {
                 track.clear()
                 outline = null
                 gone()
-            } else if (!armed && farthest(before, ring) > HOP * max(1f, (now - since) / 100f) * diagonal) {
+            } else if (!armed && farthest(before, ring) > HOP * max(1f, (now - lastSeen) / 100f) * diagonal) {
                 // Too sudden for a page being moved: perhaps the next sheet of the stack.
                 gone()
             }
@@ -246,12 +250,14 @@ class CaptureGuide(var holdMs: Long) {
         if (outline == null) {
             outline = ring
             velocity.fill(0f)
+            sureness = found.confidence
             restartHold()
         } else {
             smooth(ring, (now - since).coerceIn(5, 500) / 1000f, diagonal)
         }
         val seenFor = if (heldFrames == 0) 0 else (now - lastSeen).coerceAtMost(300)
         lastSeen = now
+        sureness += SURENESS_SHARE * (found.confidence - sureness)
         look = found.look
         rearm(now, ring, diagonal)
 
@@ -263,11 +269,11 @@ class CaptureGuide(var holdMs: Long) {
         status = when {
             !armed -> Status.CAPTURED
             !whole -> Status.PARTLY_VISIBLE
+            sureness < CAPTURE_CONFIDENCE || area(ring) < MIN_AREA * width * height -> Status.TOO_FAR
             else -> Status.FOUND
         }
         val speed = speed(now, ring, diagonal)
-        val usable = whole && armed && !capturing && found.confidence >= CAPTURE_CONFIDENCE && area(ring) > MIN_AREA * width * height
-        if (!usable) {
+        if (status != Status.FOUND || capturing) {
             restartHold()
             waitingSince = 0
             return false
@@ -331,6 +337,7 @@ class CaptureGuide(var holdMs: Long) {
     /** The page that was followed is no longer there. */
     private fun gone() {
         focusedOn = null
+        if (provisional) armed = false  // so the next page is compared with the last photo again
         provisional = false
         replaced = true
         replacedSince = 0
@@ -450,7 +457,8 @@ class CaptureGuide(var holdMs: Long) {
 
         private const val START_CONFIDENCE = 0.5f
         private const val KEEP_CONFIDENCE = 0.3f
-        private const val CAPTURE_CONFIDENCE = 0.5f
+        private const val CAPTURE_CONFIDENCE = 0.45f
+        private const val SURENESS_SHARE = 0.3f
         private const val MISSING_MS = 450L
         private const val FORGET_MS = 1500L
         private const val PAUSE_MS = 1000L
@@ -460,7 +468,7 @@ class CaptureGuide(var holdMs: Long) {
         private const val PATIENCE_MS = 3000f
         private const val OTHER_PAGE_MS = 250L
         private const val SAME_AGAIN_MS = 1500L
-        private const val MIN_AREA = 0.06f
+        private const val MIN_AREA = 0.03f  // a card at 230 dots per inch in a photo of 12 million pixels
 
         // Shares of the preview's diagonal.
         private const val JUMP = 0.12f

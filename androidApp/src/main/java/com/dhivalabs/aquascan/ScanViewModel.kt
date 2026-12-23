@@ -37,6 +37,7 @@ import com.dhivalabs.aquascan.data.Ocr
 import com.dhivalabs.aquascan.data.Storage
 import com.dhivalabs.aquascan.data.toBitmap
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
@@ -74,7 +75,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
 
     /**
      * Largest photo that is worked on at full size. Phone photos are 12 to 13
-     * million pixels, often 4096 x 3072; anything above the limit is halved.
+     * million pixels, up to 4208 x 3156; anything above the limit is halved.
      * The app's own memory holds the photo and the finished page at 3 bytes
      * per pixel each, so the limit also follows the memory the phone allows.
      */
@@ -82,14 +83,14 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
         val am = app.getSystemService(ActivityManager::class.java)
         val total = ActivityManager.MemoryInfo().also(am::getMemoryInfo).totalMem
         Images.saveMemory = am.isLowRamDevice || total < 4_500_000_000L
-        val wanted = if (am.isLowRamDevice) 8_000_000L else if (Images.saveMemory) 13_000_000L else 17_000_000L
+        val wanted = if (am.isLowRamDevice) 8_000_000L else if (Images.saveMemory) 13_300_000L else 17_000_000L
         min(wanted, Runtime.getRuntime().maxMemory() / 12)
     }
 
     init {
         // The page finder is optional: without it, pages are found by the classic edge search.
         viewModelScope.launch(Dispatchers.Default) {
-            engine.finder = try {
+            val finder = try {
                 PageFinder.load(app.assets.open("models/pagenet.onnx").use { it.readBytes() }).also {
                     Log.i("AquaScan", "page finder ready: ${it.runtime}, ${it.lastMillis} ms")
                 }
@@ -100,6 +101,8 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
                 Log.w("AquaScan", "no page finder", e)
                 null
             }
+            engine.finder = finder
+            if (!isActive) finder?.close()  // the app was left meanwhile
         }
     }
 
