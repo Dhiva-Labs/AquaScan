@@ -78,6 +78,7 @@ private:
     int font_id_ = 0;  // invisible text font, written on first use
     PdfOptions opt_;
     std::string error_;
+    bool incomplete_ = false;  // something could not be put into words
 };
 
 }  // namespace aq
