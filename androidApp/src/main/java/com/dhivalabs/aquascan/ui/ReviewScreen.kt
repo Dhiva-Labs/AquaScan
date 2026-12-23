@@ -726,6 +726,7 @@ private fun ExportSheet(
                     searchable,
                 ) { searchable = it }
                 AnimatedVisibility(searchable && vm.ocrLanguages.size > 1) { LanguageChips(vm) }
+                if (vm.textEdited) Text(stringResource(R.string.export_text_changes), style = MaterialTheme.typography.bodyMedium)
             }
             Row(
                 Modifier.fillMaxWidth().heightIn(min = 48.dp)

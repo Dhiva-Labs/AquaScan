@@ -3,8 +3,10 @@ package com.dhivalabs.aquascan.core
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class DraftTest {
     private val crop = Quad(Point(0.1f, 0.05f), Point(0.9f, 0.06f), Point(0.95f, 1f), Point(0f, 0.93f))
@@ -47,6 +49,15 @@ class DraftTest {
         for (n in good.indices) Draft.decode(good.substring(0, n))
         val back = assertNotNull(Draft.decode(good + "page c three.jpg 9 ENHANCE -\npage d four.jpg 0 SEPIA -\npage"))
         assertEquals(listOf("a", "b"), back.pages.map { it.id })
+    }
+
+    @Test
+    fun anEmptyDraftIsNotADamagedOne() {
+        val empty = Draft.encode(ScanDocument("t"))
+        assertNull(Draft.decode(empty))
+        assertTrue(Draft.isDraft(empty))
+        assertTrue(Draft.isDraft(Draft.encode(doc)))
+        for (text in listOf("", "something else", "aquascan-draft 2\ntitle t")) assertFalse(Draft.isDraft(text), text)
     }
 
     @Test

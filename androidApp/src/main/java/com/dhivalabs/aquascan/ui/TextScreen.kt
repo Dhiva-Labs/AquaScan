@@ -37,12 +37,14 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.Clipboard
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -59,6 +61,7 @@ private const val MAX_HANDOVER = 100_000
 @Composable
 fun TextScreen(vm: ScanViewModel) {
     val ctx = LocalContext.current
+    val clipboard = LocalClipboard.current.let { remember(it) { PrivateClipboard(it) } }
     val saveTxt = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
         if (uri != null) vm.saveTextToUri(vm.recognizedText, uri) { ok -> vm.say(if (ok) R.string.saved_to_device else R.string.save_failed) }
     }
@@ -92,10 +95,7 @@ fun TextScreen(vm: ScanViewModel) {
                     Button(onClick = {
                         handOver { text ->
                             val cm = ctx.getSystemService(ClipboardManager::class.java)
-                            val clip = ClipData.newPlainText(ctx.getString(R.string.text_title), text)
-                            // Keeps the text out of the clipboard preview Android shows on top of the app.
-                            clip.description.extras = PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
-                            cm.setPrimaryClip(clip)
+                            cm.setPrimaryClip(ClipData.newPlainText(ctx.getString(R.string.text_title), text).markPrivate())
                             // From Android 13 on, the system shows what was copied.
                             if (Build.VERSION.SDK_INT < 33) vm.say(R.string.copied)
                         }
@@ -131,13 +131,16 @@ fun TextScreen(vm: ScanViewModel) {
                 )
             }
             else itemsIndexed(pages) { i, text ->
-                OutlinedTextField(
-                    value = text,
-                    onValueChange = { vm.editText(i, it) },
-                    label = { Text(stringResource(R.string.page_of, i + 1, pages.size)) },
-                    modifier = Modifier.fillMaxWidth(),
-                    textStyle = MaterialTheme.typography.bodyLarge,
-                )
+                // For the Copy and Cut of the field's own menu.
+                CompositionLocalProvider(LocalClipboard provides clipboard) {
+                    OutlinedTextField(
+                        value = text,
+                        onValueChange = { vm.editText(i, it) },
+                        label = { Text(stringResource(R.string.page_of, i + 1, pages.size)) },
+                        modifier = Modifier.fillMaxWidth(),
+                        textStyle = MaterialTheme.typography.bodyLarge,
+                    )
+                }
             }
         }
     }
@@ -146,28 +149,37 @@ fun TextScreen(vm: ScanViewModel) {
 /** Picks the text recognition language; with [reread] the pages are read again in the new language. */
 @Composable
 fun LanguageChips(vm: ScanViewModel, reread: Boolean = false) {
-    var asking by remember { mutableStateOf<OcrLanguage?>(null) }
-    fun choose(lang: OcrLanguage) = if (reread) vm.readAgain(lang) else vm.chooseOcrLanguage(lang)
     FlowRow(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         for (lang in vm.ocrLanguages) {
             ChoiceChip(lang.nativeName(), vm.ocrLanguage == lang) {
-                when {
-                    vm.ocrLanguage == lang -> Unit
-                    reread && vm.textEdited -> asking = lang
-                    else -> choose(lang)
-                }
+                if (vm.ocrLanguage != lang) if (reread) vm.readAgain(lang) else vm.chooseOcrLanguage(lang)
             }
         }
     }
-    asking?.let { lang ->
-        AlertDialog(
-            onDismissRequest = { asking = null },
-            title = { Text(stringResource(R.string.reread_title)) },
-            text = { DialogText(stringResource(R.string.reread_text)) },
-            confirmButton = { TextButton(onClick = { asking = null; choose(lang) }) { Text(stringResource(R.string.reread_confirm)) } },
-            dismissButton = { TextButton(onClick = { asking = null }) { Text(stringResource(R.string.cancel)) } },
-        )
-    }
+}
+
+/** Asks before a new reading replaces what the user wrote. */
+@Composable
+fun RereadDialog(onAnswer: (Boolean) -> Unit) {
+    AlertDialog(
+        onDismissRequest = { onAnswer(false) },
+        title = { Text(stringResource(R.string.reread_title)) },
+        text = { DialogText(stringResource(R.string.reread_text)) },
+        confirmButton = { TextButton(onClick = { onAnswer(true) }) { Text(stringResource(R.string.reread_confirm)) } },
+        dismissButton = { TextButton(onClick = { onAnswer(false) }) { Text(stringResource(R.string.cancel)) } },
+    )
+}
+
+/**
+ * A clipboard that keeps what is copied out of the preview Android shows on
+ * top of the app, and out of keyboards that remember what they see there.
+ */
+private class PrivateClipboard(private val inner: Clipboard) : Clipboard by inner {
+    override suspend fun setClipEntry(clipEntry: ClipEntry?) = inner.setClipEntry(clipEntry?.apply { clipData.markPrivate() })
+}
+
+private fun ClipData.markPrivate() = apply {
+    description.extras = PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
 }
 
 /** Short native-script name for chips: English, தமிழ், हिन्दी. */

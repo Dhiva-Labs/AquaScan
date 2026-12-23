@@ -5,6 +5,7 @@ import android.content.Context
 import android.os.ParcelFileDescriptor
 import android.system.Os
 import android.system.OsConstants
+import com.dhivalabs.aquascan.core.Draft
 import com.dhivalabs.aquascan.core.vault.DamagedFileException
 import com.dhivalabs.aquascan.core.vault.DocumentSource
 import com.dhivalabs.aquascan.core.vault.KeyRing
@@ -71,6 +72,11 @@ class Storage(context: Context) {
 
     fun original(key: String): File = File(originals, key)
 
+    /** Makes sure a new photo is on the disk itself, so that a power cut cannot take it from a scan that names it. Slow. */
+    fun sync(file: File) {
+        runCatching { FileOutputStream(file, true).use { it.fd.sync() } }
+    }
+
     /** The photo is now a page of the scan. */
     fun settled(file: File) {
         arriving -= file.name
@@ -78,23 +84,32 @@ class Storage(context: Context) {
 
     /** The photo failed or is not wanted. */
     fun dropOriginal(file: File) {
-        file.delete()
+        dropOriginals(listOf(file.name))
         arriving -= file.name
     }
 
     private val leftovers = AtomicBoolean(true)
 
     /**
-     * Deletes the photos an earlier run of the app left behind, except those
-     * in [keep]. Only the first call does anything: later on, every photo
+     * The photos an earlier run of the app left behind, oldest first, except
+     * those in [known]. Only the first call finds any: later on, every photo
      * belongs to a scan that is open in some window or still being saved.
      */
-    fun cleanLeftovers(keep: Set<String> = emptySet()) {
-        if (leftovers.getAndSet(false)) originals.listFiles()?.forEach { if (it.name !in keep && it.name !in arriving) it.delete() }
-    }
+    fun leftovers(known: Set<String>): List<File> =
+        if (!leftovers.getAndSet(false)) emptyList()
+        else originals.listFiles { f -> f.name !in known && f.name !in arriving }.orEmpty().sortedBy { it.lastModified() }
 
     /** Deletes the photos of a scan that was saved or discarded. */
-    fun dropOriginals(names: Collection<String>) = names.forEach { File(originals, it).delete() }
+    fun dropOriginals(names: Collection<String>) = synchronized(this.names) { names.forEach { File(originals, it).delete() } }
+
+    /**
+     * Encrypts what was stored of the unfinished scan while the secure storage
+     * did not work: its [photos], its draft and its text. Slow. Drafts and
+     * text must not be written meanwhile.
+     */
+    fun protectScan(photos: Collection<String>) {
+        if (vault.encrypts) for (f in photos.map { original(it) } + draft + openText) runCatching { vault.sealExisting(f, names) }
+    }
 
     // The unfinished scan ---------------------------------------------------------
 
@@ -107,6 +122,8 @@ class Storage(context: Context) {
         val putAside: Boolean,
         /** One is still waiting for its key: its photos are unknown, so none may be cleaned up. */
         val waiting: Boolean,
+        /** One was damaged, so nobody can say which pages its photos were. Not reported while another is [waiting]. */
+        val damaged: Boolean,
         /** Files that [texts] came from besides the current draft; delete them once their pages are stored elsewhere. */
         val old: List<File>,
     )
@@ -115,34 +132,46 @@ class Storage(context: Context) {
      * Reads the unfinished scan, and any from earlier that could not be opened
      * at the time. The phone's secure storage can be out of reach for a while;
      * such a draft is put aside, so that a new scan does not replace it, and
-     * tried again at every start for a month.
+     * tried again at every start for a month. A damaged one is put aside too:
+     * the photos it named are looked after once no other draft is waiting.
      */
     fun readDrafts(): Drafts {
         val aside = root.listFiles { f -> f.name.startsWith("draft-") }.orEmpty().sortedBy { it.lastModified() }
         val texts = ArrayList<String>()
         val old = ArrayList<File>()
+        val damaged = ArrayList<File>()
         var putAside = false
         var waiting = false
         for (f in aside + draft) {
             if (!f.isFile) continue
             try {
-                texts += vault.input(f).use { it.readBytes().toString(Charsets.UTF_8) }
+                val text = vault.input(f).use { it.readBytes().toString(Charsets.UTF_8) }
+                if (!Draft.isDraft(text)) throw DamagedFileException()
+                texts += text
                 if (f != draft) old += f
             } catch (_: DamagedFileException) {
-                f.delete()  // no later try would open it
+                damaged += if (f == draft) setAside(f) else f
             } catch (_: IOException) {
                 when {
                     f == draft -> {
-                        val aside = File(root, "draft-${UUID.randomUUID()}")
-                        putAside = f.renameTo(aside)
-                        aside.setLastModified(System.currentTimeMillis())  // the wait starts now, not at the last edit
+                        putAside = setAside(f) != f
+                        waiting = true
                     }
                     System.currentTimeMillis() - f.lastModified() > MAX_WAIT_MS -> f.delete()
                     else -> waiting = true
                 }
             }
         }
-        return Drafts(texts, putAside, waiting || putAside, old)
+        if (!waiting) old += damaged - draft
+        return Drafts(texts, putAside, waiting, damaged.isNotEmpty() && !waiting, old)
+    }
+
+    /** Gives the draft another name, so that the next scan does not replace it. Its new place, or the old one if that failed. */
+    private fun setAside(f: File): File {
+        val aside = File(root, "draft-${UUID.randomUUID()}")
+        if (!f.renameTo(aside)) return f
+        aside.setLastModified(System.currentTimeMillis())  // the wait starts now, not at the last edit
+        return aside
     }
 
     /** Replaces the saved draft in one step; null deletes it. False when that failed, which keeps the previous one. */
@@ -158,7 +187,7 @@ class Storage(context: Context) {
     fun writeOpenText(text: String?) = replace(openText, text)
 
     private fun replace(file: File, text: String?): Boolean {
-        if (text == null) return file.delete()
+        if (text == null) return file.delete() || !file.exists()
         val next = vault.scratchFile()
         try {
             vault.output(next).use { it.write(text.toByteArray(Charsets.UTF_8)) }
@@ -187,14 +216,19 @@ class Storage(context: Context) {
      * That file has no name, so the unencrypted PDF is gone the moment it is
      * closed, whatever happens. The document appears only when it is complete,
      * encrypted and checked. Slow; throws when anything goes wrong, leaving
-     * nothing behind.
+     * nothing behind. [ensureWanted] is called on the way and may throw, too,
+     * up to the moment the document gets its name.
      */
-    fun saveDocument(title: String, write: (fd: Int) -> Unit): File {
+    fun saveDocument(title: String, ensureWanted: () -> Unit = {}, write: (fd: Int) -> Unit): File {
         val sealed = nameless().use { plain ->
             write(plain.writer.fd)
-            vault.seal { plain.read() }
+            vault.seal {
+                ensureWanted()
+                plain.read()
+            }
         }
         try {
+            ensureWanted()
             val saved = synchronized(names) {
                 freeName(title).also { if (!moveSafely(sealed, it)) throw IOException("cannot store the document") }
             }

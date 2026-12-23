@@ -20,6 +20,10 @@
     </plurals>
     <string name="draft_add">Add pages</string>
     <string name="draft_put_aside">Your unfinished scan can\'t be opened right now. AquaScan will try again the next time it starts.</string>
+    <string name="draft_joined">An older unfinished scan can be opened again. Its pages are now at the start of this scan.</string>
+    <string name="draft_damaged">The page list of your unfinished scan was damaged. Its photos are back as new pages, without your edits.</string>
+    <string name="draft_not_kept">Your last changes can\'t be stored, most likely because the phone is full. Free some space before you close AquaScan.</string>
+    <string name="photos_plain">Your photos are not encrypted right now: this phone\'s secure storage did not respond. AquaScan will try again the next time it starts.</string>
     <string name="draft_new">Start new</string>
     <string name="library_empty">Notes, lab records, forms: crisp PDFs in seconds.</string>
     <string name="privacy_badge">Offline · No account · No tracking</string>
@@ -194,6 +198,7 @@
     <string name="reread_title">Read the pages again?</string>
     <string name="reread_text">Your changes to the text will be replaced.</string>
     <string name="reread_confirm">Read again</string>
+    <string name="export_text_changes">The PDF won\'t contain your changes to the text. To keep them, first open Copy text and save them as a .txt file.</string>
     <string name="text_title">Text</string>
     <string name="text_none_found">No text found. Try another language, the Enhance filter, or a closer photo.</string>
     <string name="ocr_language">Language</string>
