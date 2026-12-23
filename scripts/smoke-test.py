@@ -105,6 +105,7 @@ class Walk:
             adb("shell", "am start -W -a android.intent.action.VIEW -c android.intent.category.BROWSABLE "
                 f"-d com.dhivalabs.aquascan://drive-connected {self.package}")
             self.see("Google Drive")
+            self.not_recordable()
             self.back()
         elif re.search(pattern("Drive"), library):
             raise Failed("the offline build offers Google Drive")
@@ -125,6 +126,7 @@ class Walk:
         self.back()
         self.tap("Save PDF")
         self.see("Save as PDF")
+        self.not_recordable()
         self.tap("Save PDF")
         self.see(r"1 page.{1,6}· .*", 180)  # listed with its page, so the PDF reader could open it
 

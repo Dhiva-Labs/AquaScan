@@ -12,7 +12,8 @@
   builds cannot be debugged or profiled.
 - The native libraries are the expected ones, for every kind of phone. They are
   hardened and load on phones with 16 KB memory pages.
-- Java and Kotlin code comes only from the libraries we know.
+- Java and Kotlin code comes only from the libraries we know. This looks at beta
+  and release builds; debug builds still hold parts of libraries that nothing uses.
 - Nothing else is packed: no photo, no key, no file nobody expects. The text
   recognition models are there.
 
@@ -60,8 +61,8 @@ LIBRARIES = {
     # Compose: draws paths.
     "libandroidx.graphics.path.so",
 }
-# Every class is in one of these packages; names are kept in all builds. A new
-# library shows up here first: find out what it does before adding it.
+# Every class of a beta or release build is in one of these packages. A new library
+# shows up here first: find out what it does before adding it.
 PACKAGES = (
     "com/dhivalabs/aquascan/",
     "ai/onnxruntime/",
@@ -155,7 +156,7 @@ def classes(dex):
         yield dex[at + 1 : dex.index(b"\0", at)].decode(errors="replace").removeprefix("L").removesuffix(";")
 
 
-def check_contents(path):
+def check_contents(path, release):
     with zipfile.ZipFile(path) as apk:
         names = set()
         for e in apk.infolist():
@@ -167,12 +168,14 @@ def check_contents(path):
             if e.filename.endswith((".png", ".webp")):
                 expect(e.file_size <= BIGGEST_PICTURE, f"{e.filename} is a big picture ({e.file_size} bytes)")
         expect(MODELS <= names, f"text recognition would not work, missing: {sorted(MODELS - names)}")
+        if not release:
+            return
         strange = {}
         for name in sorted(n for n in names if re.fullmatch(r"classes\d*\.dex", n)):
             for c in classes(apk.read(name)):
                 if not c.startswith(PACKAGES):
                     strange.setdefault("/".join(c.split("/")[:3]), c)
-        expect(not strange, f"code from unknown libraries: {sorted(strange.values())[:40]}")
+        expect(not strange, f"code from unknown libraries: {sorted(strange.values())[:100]}")
 
 
 def check_native(path):
@@ -214,7 +217,7 @@ def main():
         sys.exit(__doc__)
     flavor, kind, manifest, apk = sys.argv[1:]
     check_manifest(manifest, flavor, kind == "release")
-    check_contents(apk)
+    check_contents(apk, kind == "release")
     libs = check_native(apk)
     for e in errors:
         print(f"::error title=APK check ({flavor} {kind})::{e}")

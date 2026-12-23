@@ -30,4 +30,6 @@ Fixes go into the newest version only.
   Kotlin libraries are pinned by version and come from Google's and Maven Central's servers.
 
 What it does not protect against: someone who has your unlocked phone, a phone with a compromised
-operating system, and copies you share or save outside AquaScan.
+operating system, and copies you share or save outside AquaScan. On Android 8 to 10 without security
+updates, a malicious app can still show a screen of its own in place of AquaScan's; AquaScan's files
+stay closed to it.
