@@ -104,12 +104,22 @@ class DriveSync internal constructor(
     /** The records on disk cannot be opened right now and must not be replaced. Only touched on [serial]. */
     private var unread = true
 
+    /** Records whose key is gone, maybe only for a while. New ones have taken their place. */
+    private val lockedFile = File(stateFile.path + ".locked")
+
+    /** Uploads whose document was not found once. Only touched on [serial]. */
+    private val missed = HashSet<String>()
+
     /** How often in a row the records could not be written. Only touched on [serial]. */
     private var saveFailures = 0
 
     /** The sign-in the user is waiting for. Whoever takes it away under [signIn] decides how it ends. */
-    private var pending: DriveAuth.Pending? = null
+    private var attempt: Attempt? = null
     private val signIn = Any()
+
+    private class Attempt {
+        var pending: DriveAuth.Pending? = null
+    }
 
     init {
         scope.launch(serial) { readRecords() }
@@ -190,8 +200,9 @@ class DriveSync internal constructor(
     }
 
     /** Queues every document; those that are in Drive already are only checked. */
-    internal fun uploadAll() {
-        docs.listFiles { f -> f.isFile && f.name.endsWith(".pdf") }.orEmpty().forEach { upload(it) }
+    internal fun uploadAll() = later {
+        val all = docs.listFiles { f -> f.isFile && f.name.endsWith(".pdf") }.orEmpty().associate { it.name to it.lastModified() }
+        change { m -> m + all.mapValues { (name, modified) -> queued(m[name], modified) } }
     }
 
     /**
@@ -199,52 +210,51 @@ class DriveSync internal constructor(
      * secret) when they entered one. [openUrl] shows the consent page in a
      * browser and says whether it could.
      */
-    internal fun connect(own: Pair<String, String>? = null, openUrl: (String) -> Boolean) {
+    internal fun connect(own: Pair<String, String>? = null, openUrl: suspend (String) -> Boolean) {
         if (signingIn.value || signingOut.value || connected.value) return
-        lastError.value = null
-        val p = try {
-            own?.let { (id, secret) -> auth.setOwnClient(id, secret) }
-            auth.begin()
-        } catch (e: Exception) {
-            lastError.value = describe(e, "Cannot start the Google sign-in")
-            return
-        }
+        val a = Attempt()
         synchronized(signIn) {
-            pending = p
+            attempt = a
             signingIn.value = true
         }
+        lastError.value = null
         scope.launch {
             var mine = false
-            var tokens: Tokens? = null
+            // A sign-in that is not used is only forgotten. Ending it at Google would also end
+            // the access of the user's other devices.
             try {
-                val t = p.finish().also { tokens = it }
+                own?.let { (id, secret) -> auth.setOwnClient(id, secret) }
+                val p = auth.begin()
+                val wanted = synchronized(signIn) {
+                    a.pending = p
+                    attempt === a
+                }
+                if (!wanted) return@launch
+                if (!openUrl(p.url)) cancelSignIn()
+                val t = p.finish()
                 val account = api.account(t)
                 // From here on "Cancel" comes too late.
-                mine = take(p)
+                mine = take(a)
                 if (mine) {
                     withContext(serial) {
-                        if (unread) readRecords()
+                        readRecords()
                         auth.accept(t) { adopt(account) }
                         signInLost = false
                         connected.value = true
                     }
                     wake.trySend(Unit)
-                } else {
-                    unused(t)
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 // One that was cancelled has no error to report.
-                mine = mine || take(p)
+                mine = mine || take(a)
                 if (mine) lastError.value = describe(e, "Google sign-in failed")
-                tokens?.let { unused(it, trying = mine) }
             } finally {
-                p.cancel()
+                a.pending?.cancel()
                 if (mine) signingIn.value = false
             }
         }
-        if (!openUrl(p.url)) cancelSignIn()
     }
 
     /** Records, the folder and open uploads belong to one Google account; [account] is the one from now on. On [serial]. */
@@ -252,6 +262,7 @@ class DriveSync internal constructor(
         if (account.isNotEmpty() && account == prefs.getString("account", null)) return
         // Records that do not open now must not come back later: they are the other account's.
         if (unread) unread = !stateFile.delete() && stateFile.exists()
+        lockedFile.delete()
         // What waits after a lost sign-in was meant for the other account. Otherwise the
         // user asked for it while none was connected, so it goes to this one.
         val asked: (Entry) -> Boolean = { !signInLost && !it.auto && it.state != UploadState.Uploaded }
@@ -263,24 +274,19 @@ class DriveSync internal constructor(
         prefs.edit().remove("folder_id").putString("account", account).apply()
     }
 
-    /** Google gave a sign-in that nobody will use. Ending it would also end a newer one, so not then. */
-    private suspend fun unused(t: Tokens, trying: Boolean = false) {
-        if (signingIn.value == trying && !connected.value) auth.revoke(t.refresh)
-    }
-
     /** True for the one who ends this sign-in: its own result or "Cancel", whichever comes first. */
-    private fun take(p: DriveAuth.Pending): Boolean = synchronized(signIn) {
-        (pending === p).also { if (it) pending = null }
+    private fun take(a: Attempt): Boolean = synchronized(signIn) {
+        (attempt === a).also { if (it) attempt = null }
     }
 
     internal fun cancelSignIn() {
-        val p = synchronized(signIn) {
-            pending?.also {
-                pending = null
+        val a = synchronized(signIn) {
+            attempt?.also {
+                attempt = null
                 signingIn.value = false
             }
         }
-        p?.cancel()
+        a?.pending?.cancel()
     }
 
     internal fun disconnect() {
@@ -332,8 +338,8 @@ class DriveSync internal constructor(
                 continue
             }
             val job = withContext(serial) {
-                // Gone meanwhile?
-                if (entry(next.id) == null) null
+                // Gone, disconnected or already checked meanwhile?
+                if (!connected.value || entry(next.id)?.state != next.state) null
                 else scope.launch(start = CoroutineStart.LAZY) { uploadOne(next.id) }.also { running = next.id to it }
             } ?: continue
             job.join()
@@ -380,20 +386,19 @@ class DriveSync internal constructor(
         } catch (e: SignInNeededException) {
             // Paused until the user connects again (no retry loop on a dead sign-in).
             signInEnded()
-            set(id) { it.copy(state = UploadState.Queued, session = null, error = null, retryAt = 0) }
+            set(id) { it.copy(state = UploadState.Queued, error = null, retryAt = 0) }
         } catch (e: Exception) {
             failed(id, e)
         }
     }
 
     /** The file was deleted or renamed; [forget] or [renamed] is on its way. */
-    private suspend fun missing(id: String) {
-        val e = entry(id) ?: return
-        withContext(serial) {
-            change { m ->
-                if (e.attempts < 2) m.mapValues { (_, x) -> if (x.id == id) x.copy(state = UploadState.Queued, attempts = e.attempts + 1, retryAt = System.currentTimeMillis() + 1_000) else x }
-                else m.filterValues { it.id != id }
-            }
+    private suspend fun missing(id: String) = withContext(serial) {
+        val again = missed.add(id)
+        if (!again) missed -= id
+        change { m ->
+            if (again) m.mapValues { (_, e) -> if (e.id == id) e.copy(state = UploadState.Queued, retryAt = System.currentTimeMillis() + 1_000) else e }
+            else m.filterValues { it.id != id }
         }
     }
 
@@ -484,18 +489,26 @@ class DriveSync internal constructor(
 
     private fun later(block: () -> Unit) {
         scope.launch(serial) {
-            if (unread) readRecords()
+            readRecords()
             block()
             wake.trySend(Unit)
         }
     }
 
+    /** Reads the stored records as soon as they open. On [serial]. */
     private fun readRecords() {
-        val stored = load() ?: return
-        unread = false
-        val new = entries.value
-        entries.value = stored + new
-        if (new.isNotEmpty()) save(entries.value)
+        if (unread) {
+            // Some phones lose a key for good. Once another one works, new records must not wait for the old.
+            val stored = load(stateFile) ?: if (vault.encrypts && stateFile.renameTo(lockedFile)) emptyMap() else return
+            unread = false
+            val new = entries.value
+            entries.value = stored + new
+            if (new.isNotEmpty()) save(entries.value)
+        }
+        if (!lockedFile.exists()) return
+        val back = load(lockedFile) ?: return
+        change { m -> back.filter { (name, e) -> name !in m && File(docs, name).lastModified() == e.modified } + m }
+        if (saveFailures == 0) lockedFile.delete()
     }
 
     /**
@@ -523,11 +536,11 @@ class DriveSync internal constructor(
         if (!unread) save(next)
     }
 
-    /** The records on disk, or null when they cannot be opened right now. */
-    private fun load(): Map<String, Entry>? {
-        if (!stateFile.exists()) return emptyMap()
+    /** The records in [file], or null when they cannot be opened right now. */
+    private fun load(file: File): Map<String, Entry>? {
+        if (!file.exists()) return emptyMap()
         val text = try {
-            vault.read(stateFile).toString(Charsets.UTF_8)
+            vault.read(file).toString(Charsets.UTF_8)
         } catch (_: DamagedFileException) {
             return emptyMap()
         } catch (_: IOException) {

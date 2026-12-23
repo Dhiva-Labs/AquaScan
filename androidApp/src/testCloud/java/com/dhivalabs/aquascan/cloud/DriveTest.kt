@@ -8,16 +8,23 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
+import java.net.InetAddress
+import java.net.ServerSocket
 import java.net.Socket
 import java.net.URL
 import java.net.URLDecoder
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 import kotlin.random.Random
 import kotlin.test.AfterTest
@@ -38,16 +45,20 @@ class DriveTest {
     private val google = FakeGoogle()
     private val scopes = mutableListOf<CoroutineScope>()
     private val key = LibraryKey(ByteArray(8) { 1 }, ByteArray(32) { 2 })
+
+    /** What the phone's secure storage still has; new files use the last one. */
+    @Volatile private var keys = listOf(key)
     @Volatile private var storageWorks = true
     @Volatile private var sealerWorks = true
     @Volatile private var sealerSeals = true
 
     /** The attempt numbers a pause was asked for. */
     private val pauses = CopyOnWriteArrayList<Int>()
+    @Volatile private var pause = 50L
     private val vault = Vault(
         object : KeySource {
-            override fun current() = key
-            override fun find(id: ByteArray) = key.takeIf { storageWorks }
+            override fun current() = keys.last()
+            override fun find(id: ByteArray) = keys.firstOrNull { it.id.contentEquals(id) }.takeIf { storageWorks }
         },
         File(dir, "scratch"),
     )
@@ -69,7 +80,7 @@ class DriveTest {
         scopes.forEach { it.cancel() }
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO).also { scopes += it }
         val auth = DriveAuth(prefs, OAuthClient("built-in", "public"), sealer, google.google)
-        return DriveSync(prefs, docs, records, vault, auth, DriveApi(auth, google.google), { pauses += it; 50L }, scope)
+        return DriveSync(prefs, docs, records, vault, auth, DriveApi(auth, google.google), { pauses += it; pause }, scope)
     }
 
     private var clock = 1_700_000_000_000
@@ -234,11 +245,12 @@ class DriveTest {
         assertEquals("busy", sync.lastError.value)
         assertEquals(UploadState.Uploaded, sync.state(f))
         assertEquals("id-alice", prefs.getString("account", null))
-        assertEquals("refresh-bob", google.requests.single { it.path == "/revoke" }.form["token"])
         // Neither does an OAuth client whose secret cannot be stored.
-        sync.connect("mine" to "secret") { throw AssertionError("the browser was opened") }
+        var opened = false
+        sync.connect("mine" to "secret") { opened = true; true }
+        until("the end") { !sync.signingIn.value }
+        assertFalse(opened)
         assertEquals("busy", sync.lastError.value)
-        assertFalse(sync.signingIn.value)
         assertEquals("built-in", sync.auth.clientId)
         sealerSeals = true
         sync.connect("mine" to "secret") { url -> assertEquals("mine", parameter(url, "client_id")); false }
@@ -348,8 +360,9 @@ class DriveTest {
                 null
             }
             sync.signIn()
-            until("ended at Google") { google.requests.any { it.path == "/revoke" } }
             never("connected") { sync.connected.value || prefs.contains("refresh_token") }
+            // That would end the access of the user's other devices, too.
+            assertTrue(google.requests.none { it.path == "/revoke" })
             assertNull(sync.lastError.value)
             // It can be started again right away.
             google.intercept = { null }
@@ -436,6 +449,36 @@ class DriveTest {
         until("written") { runCatching { stored(g.name).getString("state") }.getOrNull() == "Uploaded" }
     }
 
+    /** Some phones lose a key in a system update; the vault then makes a new one. */
+    @Test
+    fun recordsStartAnewWhenTheirKeyIsLost() {
+        var sync = start()
+        sync.signIn()
+        val a = document("A.pdf", bytes(500))
+        sync.documentSaved(a)
+        until("A") { sync.state(a) == UploadState.Uploaded }
+        until("written") { runCatching { stored("A.pdf").getString("state") }.getOrNull() == "Uploaded" }
+
+        keys = listOf(LibraryKey(ByteArray(8) { 3 }, ByteArray(32) { 4 }))
+        google.intercept = { throw IOException("no network") }
+        sync = start()
+        val b = document("B.pdf", bytes(600))
+        sync.documentSaved(b)
+        until("B waits") { sync.state(b) == UploadState.Failed && runCatching { stored("B.pdf").getString("state") }.getOrNull() == "Failed" }
+        google.intercept = { null }
+        sync = start()
+        until("B") { sync.state(b) == UploadState.Uploaded && runCatching { stored("B.pdf").getString("state") }.getOrNull() == "Uploaded" }
+
+        // It was only gone for a while.
+        keys = listOf(key) + keys
+        sync = start()
+        until("both") { sync.state(a) == UploadState.Uploaded && sync.state(b) == UploadState.Uploaded }
+        sync.uploadAll()
+        never("sent again") { google.files.size != 2 }
+        until("written") { stored() == setOf("A.pdf", "B.pdf") }
+        assertEquals(listOf(records.name), records.parentFile.list()!!.toList())
+    }
+
     @Test
     fun aBusySecureStorageDoesNotEndTheSignIn() {
         start().signIn()
@@ -447,6 +490,90 @@ class DriveTest {
         assertTrue(sync.connected.value)
         sealerWorks = true
         until("upload") { sync.state(f) == UploadState.Uploaded }
+    }
+
+    // Answers that get lost --------------------------------------------------------
+
+    @Test
+    fun askingAgainAfterALostAnswerSendsNoSecondCopy() {
+        val sync = start()
+        sync.signIn()
+        val lost = AtomicBoolean()
+        // Google has the whole file, and the app does not know. "Upload" is tapped at once.
+        google.loseAnswer = { r -> r.method == "PUT" && lost.compareAndSet(false, true) }
+        pause = 60_000
+        val f = document("Passport.pdf", bytes(5000))
+        sync.documentSaved(f)
+        until("it looks failed") { sync.state(f) == UploadState.Failed }
+        sync.upload(f)
+        until("upload") { sync.state(f) == UploadState.Uploaded }
+        assertEquals(1, google.files.size)
+
+        // The sign-in ends in the middle, and the same account comes back.
+        val g = document("Visa.pdf", bytes(5000))
+        lost.set(false)
+        sync.documentSaved(g)
+        until("it looks failed") { sync.state(g) == UploadState.Failed }
+        google.intercept = { r -> if (r.path == "/token") Reply(400, """{"error":"invalid_grant"}""") else if (r.path.startsWith("/upload")) Reply(401) else null }
+        sync.upload(g)
+        until("the end of the sign-in") { !sync.connected.value }
+        google.intercept = { null }
+        sync.signIn()
+        until("upload") { sync.state(g) == UploadState.Uploaded }
+        assertEquals(2, google.files.size)
+    }
+
+    /** Saves, deletes, renames, uploads and restarts in any order, while requests fail and answers get lost. */
+    @Test
+    fun whateverHappensEveryDocumentArrivesOnce() = repeat(3) { round ->
+        val random = Random(round)
+        google.account = "user$round"
+        var sync = start()
+        sync.signIn()
+        val answers = Random(round + 100)
+        google.loseAnswer = { r -> r.method == "PUT" && synchronized(answers) { answers.nextInt(4) == 0 } }
+        val there = mutableListOf<File>()
+        var n = 0
+        repeat(60) {
+            when (random.nextInt(12)) {
+                in 0..3 -> there += document("$round-${n++}.pdf", bytes(random.nextInt(1, 200_000), 1000 * round + n)).also(sync::documentSaved)
+                4 -> there.randomOrNull(random)?.let { there -= it; it.delete(); sync.forget(it) }
+                5, 6 -> there.randomOrNull(random)?.let { f ->
+                    val to = File(docs, "$round-${n++}.pdf")
+                    f.renameTo(to)
+                    there[there.indexOf(f)] = to
+                    sync.renamed(f, to)
+                }
+                7 -> there.randomOrNull(random)?.let(sync::upload)
+                8 -> google.intercept = { synchronized(answers) { answers.nextInt(6) }.let { if (it == 0) throw IOException("down") else if (it == 1) Reply(503) else null } }
+                9 -> google.intercept = { null }
+                10 -> if (random.nextInt(3) == 0) { Thread.sleep(30); sync = start() } else sync.resumed()
+                11 -> sync.uploadAll()
+            }
+            Thread.sleep(random.nextLong(12))
+        }
+        google.intercept = { null }
+        google.loseAnswer = { false }
+        sync.uploadAll()
+        until("all in round $round: ${sync.states.value}", 20) { there.all { sync.state(it) == UploadState.Uploaded } }
+        val sent = google.files.values.filter { it.account == google.account }.map { md5Of(it.content.inputStream()) }
+        assertEquals(sent.size, sent.toSet().size, "copies in round $round")
+        assertTrue(sent.containsAll(there.map { md5Of(vault.input(it)) }))
+        sync.signOut()
+        docs.listFiles()!!.forEach { it.delete() }
+    }
+
+    @Test
+    fun aRequestEndsWheneverItIsCancelled() = runBlocking {
+        ServerSocket(0, 500, InetAddress.getByName("127.0.0.1")).use { silent ->
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO).also { scopes += it }
+            repeat(100) {
+                val job = scope.launch { Http.request("POST", "http://127.0.0.1:${silent.localPort}/", body = ByteArray(10), timeoutMs = 20_000) }
+                val at = System.nanoTime() + Random.nextInt(1_000) * 1000L
+                while (System.nanoTime() < at) Thread.onSpinWait()
+                withTimeout(5_000) { job.cancelAndJoin() }
+            }
+        }
     }
 
     // What is sent -----------------------------------------------------------------

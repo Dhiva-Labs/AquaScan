@@ -32,8 +32,11 @@ It copies [CloudDrop](https://github.com/Dhiva-Labs/CloudDrop)'s approach:
   connected, so "Uploaded to Drive" never speaks of a different file.
 - **Tokens:** the refresh token is encrypted with an AES-256-GCM key held in the Android
   Keystore. *Disconnect* deletes it from the phone first, then revokes it at Google, and says so
-  when Google could not be reached.
-- **Upload records** are encrypted like the documents, and nothing about uploads is logged.
+  when Google could not be reached. Google then ends the access of AquaScan on all your devices. A
+  sign-in that you cancel after approving it in the browser is only forgotten, so as not to do that;
+  AquaScan stays on the list at <https://myaccount.google.com/permissions> until you remove it.
+- **Upload records** are encrypted like the documents, and nothing about uploads is logged. If the
+  phone loses the key, new records start and the old ones are taken up again should they ever open.
 - **Auto-upload:** on by default (the switch is there before you connect). It covers only PDFs saved
   after connecting. Older documents are uploaded one by one with *Upload to Drive* or together
   with *Upload all documents now*. One that you asked for before connecting goes to the account you

@@ -36,6 +36,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.dhivalabs.aquascan.R
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @Composable
 internal fun DriveTopBarAction(sync: DriveSync) {
@@ -111,12 +113,14 @@ private fun DriveDialog(sync: DriveSync, close: () -> Unit) {
                     onClick = {
                         val own = (clientId to clientSecret).takeIf { ownClient && clientId.isNotBlank() }
                         sync.connect(own) { url ->
-                            try {
-                                ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                                true
-                            } catch (_: ActivityNotFoundException) {
-                                Toast.makeText(ctx, R.string.drive_no_browser, Toast.LENGTH_LONG).show()
-                                false
+                            withContext(Dispatchers.Main) {
+                                try {
+                                    ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                    true
+                                } catch (_: ActivityNotFoundException) {
+                                    Toast.makeText(ctx, R.string.drive_no_browser, Toast.LENGTH_LONG).show()
+                                    false
+                                }
                             }
                         }
                     },

@@ -78,8 +78,9 @@ advertising, and does not use it to develop, improve or train AI or machine-lear
 
 Choose *Disconnect* in AquaScan's Drive settings, or revoke access at any time at
 <https://myaccount.google.com/permissions>. *Disconnect* deletes the sign-in from the phone at once
-and asks Google to end it; if Google cannot be reached, AquaScan tells you. Disconnecting, deleting a document in AquaScan or
-uninstalling AquaScan never deletes anything from your Drive.
+and asks Google to end it, which ends it on all your devices; if Google cannot be reached, AquaScan
+tells you. Disconnecting, deleting a document in AquaScan or uninstalling AquaScan never deletes
+anything from your Drive.
 
 ### Limited Use
 

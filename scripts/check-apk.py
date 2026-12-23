@@ -69,14 +69,19 @@ PACKAGES = (
     "kotlin/",
     "kotlinx/coroutines/",
     "_COROUTINE/",
+    # What CameraX is put together with: wiring and counters.
+    "dagger/",
+    "jakarta/inject/",
+    "javax/inject/",
+    "kotlinx/atomicfu/",
     # Annotations and the interface behind AndroidX futures: no code that does anything.
     "com/google/common/util/concurrent/ListenableFuture",
     "org/intellij/lang/annotations/",
     "org/jetbrains/annotations/",
     "org/jspecify/annotations/",
-    # Parts of newer Java and Android versions for older phones, added by the build tools.
+    # Parts of newer Java and Android versions for older phones, added by the build tools and AndroidX.
     "j$/",
-    "android/support/v4/",
+    "android/",
 )
 MODELS = {f"assets/ocr/{n}" for n in ("det.onnx", "orient.onnx", "en.onnx", "en.txt", "hi.onnx", "hi.txt", "ta.onnx", "ta.txt", "MODELS.txt")}
 FILES = re.compile("|".join((
@@ -84,7 +89,8 @@ FILES = re.compile("|".join((
     r"res/.+\.(xml|png|webp|ttf)",  # pictures: small ones only, see below
     r"assets/dexopt/baseline\.profm?",
     r"assets/models/[a-z0-9_-]+\.onnx",
-    r"META-INF/.+\.(version|kotlin_module|properties|MF|SF|RSA)|META-INF/services/[\w.$]+|META-INF/.*LICENSE.*",
+    r"META-INF/.+\.(version|kotlin_module|properties|MF|SF|RSA)|META-INF/services/[\w.$]+|META-INF/.*(LICENSE|NOTICE).*",
+    r"META-INF/version-control-info\.textproto",  # the commit it was built from
     r"kotlin/.+\.kotlin_builtins|DebugProbesKt\.bin|kotlin-tooling-metadata\.json",
     r"lib/[^/]+/[^/]+\.so",
 )))

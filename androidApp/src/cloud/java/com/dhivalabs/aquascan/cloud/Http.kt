@@ -4,10 +4,13 @@ package com.dhivalabs.aquascan.cloud
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
@@ -15,6 +18,7 @@ import java.net.HttpRetryException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** Where Google's servers are. Tests use their own. */
 internal class Google(
@@ -75,11 +79,19 @@ internal object Http {
         } catch (_: IOException) {
             throw NetworkException()
         }
+        val ended = AtomicBoolean()
         val closer = launch(Dispatchers.IO, CoroutineStart.UNDISPATCHED) {
             try {
                 awaitCancellation()
             } finally {
-                c.disconnect()
+                // It does nothing before there is a connection, so once can be too early.
+                withContext(NonCancellable) {
+                    c.disconnect()
+                    while (!ended.get()) {
+                        delay(20)
+                        c.disconnect()
+                    }
+                }
             }
         }
         var readingDocument = false
@@ -133,6 +145,7 @@ internal object Http {
             // A document that cannot be read is not a network problem.
             throw if (readingDocument) e else NetworkException()
         } finally {
+            ended.set(true)
             closer.cancel()
         }
     }
