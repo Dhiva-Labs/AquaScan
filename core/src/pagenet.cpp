@@ -27,8 +27,8 @@ double len(V a) { return std::hypot(a.x, a.y); }
 // Outline of the page mask, clockwise on screen, in map pixels.
 struct Ring {
     std::vector<V> p;
-    enum : uint8_t { SEEN = 0, BORDER = 1, GUESS = 2 };
-    std::vector<uint8_t> cut;  // SEEN, on the photo's border, or continued beyond it
+    enum : uint8_t { SEEN = 0, BORDER = 1, GUESS = 2, HIDDEN = 3 };
+    std::vector<uint8_t> cut;  // SEEN, on the photo's border, continued beyond it, or under a finger
     int size() const { return static_cast<int>(p.size()); }
 };
 
@@ -304,6 +304,69 @@ struct Seg {
     int real = 0, cut = 0;
 };
 
+// Marks the points under a finger. There the network can only guess where the
+// page ends, and the guess often bulges or cuts off the corner.
+void mark_hidden(const float* hand, Ring* r) {
+    constexpr int REACH = 2;
+    for (int i = 0; i < r->size(); ++i) {
+        if (r->cut[i] != Ring::SEEN) continue;
+        const int x = static_cast<int>(r->p[i].x), y = static_cast<int>(r->p[i].y);
+        bool skin = false;
+        for (int v = std::max(0, y - REACH); v <= std::min(MH - 1, y + REACH) && !skin; ++v)
+            for (int u = std::max(0, x - REACH); u <= std::min(MW - 1, x + REACH) && !skin; ++u) skin = hand[v * MW + u] > 0.4f;
+        if (skin) r->cut[i] = Ring::HIDDEN;
+    }
+}
+
+// Where a finger covers a corner, continues the two sides until they meet
+// under it. The new corners are added to `corners`.
+Ring uncover_corners(const Ring& in, const float* hand, std::vector<Peak>* corners) {
+    const int n = in.size();
+    int first = -1;
+    for (int i = 0; i < n && first < 0; ++i)
+        if (in.cut[i] != Ring::HIDDEN && in.cut[(i + 1) % n] == Ring::HIDDEN) first = i;
+    if (first < 0) return in;
+    // The way the outline goes next to the finger.
+    const auto direction = [&](int from, int step, V* at, V* dir) {
+        V a{}, b{};
+        for (int k = 0; k < 16; ++k) {
+            const int q = ((from + step * k) % n + n) % n;
+            if (in.cut[q] != Ring::SEEN) return false;
+            if (k >= 1 && k < 5) a = a + in.p[q];
+            if (k >= 12) b = b + in.p[q];
+        }
+        *at = a * 0.25;
+        *dir = (a - b) * 0.25;
+        return len(*dir) > 4;
+    };
+    Ring out;
+    for (int k = 0; k < n;) {
+        const int i = (first + k) % n;
+        out.p.push_back(in.p[i]);
+        out.cut.push_back(in.cut[i]);
+        ++k;
+        if (in.cut[i] == Ring::HIDDEN || k >= n || in.cut[(first + k) % n] != Ring::HIDDEN) continue;
+        int run = 0;
+        while (k + run < n && in.cut[(first + k + run) % n] == Ring::HIDDEN) ++run;
+        const int j = (first + k + run) % n;
+        V pa, da, pb, db;
+        if (!direction(i, -1, &pa, &da) || !direction(j, 1, &pb, &db)) continue;
+        bool ok;
+        const V x = crossing(pa, da, pb, db, &ok);
+        const double turn = dot(da, db) / (len(da) * len(db));  // -1 where the side just goes on
+        if (!ok || std::fabs(turn) > 0.77 || dot(x - pa, da) <= 0 || dot(x - pb, db) <= 0) continue;
+        const int u = static_cast<int>(std::floor(x.x)), v = static_cast<int>(std::floor(x.y));
+        if (u < 0 || v < 0 || u >= MW || v >= MH || !(hand[v * MW + u] > 0.4f)) continue;
+        const V a = in.p[i], b = in.p[j];
+        const int na = std::max(1, static_cast<int>(len(x - a))), nb = std::max(1, static_cast<int>(len(b - x)));
+        for (int q = 1; q <= na; ++q) { out.p.push_back(a + (x - a) * (static_cast<double>(q) / na)); out.cut.push_back(Ring::HIDDEN); }
+        for (int q = 1; q < nb; ++q) { out.p.push_back(x + (b - x) * (static_cast<double>(q) / nb)); out.cut.push_back(Ring::HIDDEN); }
+        corners->push_back({x, 0.5});
+        k += run;
+    }
+    return out;
+}
+
 // How far a point lies inside the photo.
 double depth(V p) { return std::min(std::min(p.x, MW - p.x), std::min(p.y, MH - p.y)); }
 
@@ -335,13 +398,14 @@ Seg segment_cost(const Ring& r, int i, int j) {
         return s;
     }
     // Curves are only drawn through what is visible; the rest of a side is
-    // assumed to go straight on.
+    // assumed to go straight on. What is under a finger counts for little.
+    const auto trust = [&](int q) { return r.cut[q] == Ring::HIDDEN ? 0.2 : 1.0; };
     const auto fitted = [&](int terms, double* rms) {
         Fit fit(terms);
         for (int k = 0; k <= m; ++k) {
             const int q = (i + k) % n;
             const V e = r.p[q] - a;
-            if (r.cut[q] != Ring::BORDER) fit.add(dot(e, d) / l2, dot(e, nn), 1);
+            if (r.cut[q] != Ring::BORDER) fit.add(dot(e, d) / l2, dot(e, nn), trust(q));
         }
         const Poly p = fit.solve();
         if (rms) {
@@ -350,7 +414,7 @@ Seg segment_cost(const Ring& r, int i, int j) {
                 const int q = (i + k) % n;
                 const V e = r.p[q] - a;
                 const double v = dot(e, nn) - p.at(dot(e, d) / l2);
-                if (r.cut[q] != Ring::BORDER) sum += v * v;
+                if (r.cut[q] != Ring::BORDER) sum += trust(q) * v * v;
             }
             *rms = std::sqrt(sum / s.real);
         }
@@ -376,7 +440,7 @@ Seg segment_cost(const Ring& r, int i, int j) {
             const double in = std::max(0.0, depth(a + d * t + nn * p.at(t)) - 0.7);
             s.cost += std::min(in * in + 0.02 * v * v, 16.0);
         } else {
-            s.cost += std::min(v * v, 16.0);
+            s.cost += trust(q) * std::min(v * v, 16.0);
         }
     }
     return s;
@@ -456,29 +520,115 @@ bool ring_corners(const Ring& r, const std::vector<Peak>& peaks, int pick[4], do
     return best < 1e6;
 }
 
+// Finds the straight line that passes within `tol` of the most points. Returns
+// their share of the weight.
+double straight_line(const std::vector<V>& p, const std::vector<double>& w, double tol, V* at, V* dir) {
+    const int n = static_cast<int>(p.size());
+    double all = 0, best = -1;
+    int from = 0, to = 0;
+    for (double k : w) all += k;
+    const int step = std::max(1, n / 32);
+    for (int i = 0; i < n; i += step)
+        for (int j = i + n / 5 + 1; j < n; j += step) {
+            const V d = p[j] - p[i];
+            const double l = len(d);
+            if (l < 1) continue;
+            double on = 0;
+            for (int k = 0; k < n; ++k)
+                if (std::fabs(cross(d, p[k] - p[i])) < tol * l) on += w[k];
+            if (on > best) { best = on; from = i; to = j; }
+        }
+    if (best <= 0 || all <= 0) return 0;
+    *at = p[from];
+    *dir = p[to] - p[from];
+    double on = 0;
+    for (int round = 0; round < 2; ++round) {
+        const V nn{-dir->y / len(*dir), dir->x / len(*dir)};
+        double sx = 0, sy = 0, sxx = 0, sxy = 0, syy = 0;
+        on = 0;
+        for (int k = 0; k < n; ++k) {
+            const V q = p[k] - *at;
+            if (std::fabs(dot(q, nn)) >= tol) continue;
+            on += w[k];
+            sx += w[k] * q.x; sy += w[k] * q.y; sxx += w[k] * q.x * q.x; sxy += w[k] * q.x * q.y; syy += w[k] * q.y * q.y;
+        }
+        if (on <= 0) return 0;
+        const double mx = sx / on, my = sy / on, a = sxx / on - mx * mx, b = sxy / on - mx * my, d = syy / on - my * my;
+        const double th = 0.5 * std::atan2(2 * b, a - d);
+        const V along{std::cos(th), std::sin(th)};
+        *at = *at + V{mx, my};
+        *dir = dot(along, *dir) < 0 ? along * -1 : along;
+    }
+    return on / all;
+}
+
 // The visible points of one side, in order.
 struct SidePts {
     std::vector<V> p;
-    int cut = 0;               // points that are not visible
+    int cut = 0;               // points that are not in the photo
     std::vector<V> on_border;  // those of them on the photo's border
     V border;                  // the middle of these
+    int hidden = 0;            // points under a finger, which are left out of p
+    bool guessed = false;      // unless there is hardly anything else
     bool all_cut() const { return !on_border.empty() && p.size() < 6; }
 };
+
+// A finger the network did not notice leaves a dent or a bump in a side that is
+// straight on both sides of it. A bent sheet has no such place: its sides are
+// bowed all along. Drops the points of the dent.
+void drop_dents(SidePts* s) {
+    const std::vector<V>& p = s->p;
+    const int n = static_cast<int>(p.size());
+    if (n < 24) return;
+    V at, dir;
+    if (straight_line(p, std::vector<double>(p.size(), 1.0), 0.45, &at, &dir) < 0.5) return;
+    const double l = len(dir);
+    const auto off = [&](int i) { return std::fabs(cross(dir, p[static_cast<size_t>(i)] - at)) / l; };
+    std::vector<uint8_t> drop(p.size(), 0);
+    int dropped = 0;
+    for (int i = 0; i < n;) {
+        if (off(i) < 0.45) { ++i; continue; }
+        int j = i;
+        double most = 0;
+        while (j < n && off(j) >= 0.45) most = std::max(most, off(j++));
+        // The line has to go on behind it.
+        int before = 0, after = 0;
+        for (int k = 0; k < i; ++k) before += off(k) < 0.45;
+        for (int k = j; k < n; ++k) after += off(k) < 0.45;
+        if (most > 1.2 && before >= n / 10 && after >= n / 10)
+            for (int k = std::max(0, i - 2); k < std::min(n, j + 2); ++k) { dropped += !drop[static_cast<size_t>(k)]; drop[static_cast<size_t>(k)] = 1; }
+        i = j;
+    }
+    if (!dropped || n - dropped < 12) return;
+    std::vector<V> rest;
+    for (int i = 0; i < n; ++i)
+        if (!drop[static_cast<size_t>(i)]) rest.push_back(p[static_cast<size_t>(i)]);
+    s->p = rest;
+    s->hidden += dropped;
+}
 
 SidePts side_points(const Ring& r, int i, int j) {
     const int n = r.size();
     const int m = (j - i + n) % n;
     SidePts s;
+    std::vector<V> all;
     for (int k = 0; k <= m; ++k) {
         const int q = (i + k) % n;
-        if (r.cut[q]) ++s.cut;
-        else s.p.push_back(r.p[q]);
+        if (r.cut[q] == Ring::SEEN || r.cut[q] == Ring::HIDDEN) all.push_back(r.p[q]);
+        else ++s.cut;
+        if (r.cut[q] == Ring::SEEN) s.p.push_back(r.p[q]);
         if (r.cut[q] == Ring::BORDER) {
             s.on_border.push_back(r.p[q]);
             s.border = s.border + r.p[q];
         }
     }
     s.border = s.border * (1.0 / std::max<size_t>(1, s.on_border.size()));
+    s.hidden = static_cast<int>(all.size() - s.p.size());
+    if (s.hidden && (s.p.size() < 12 || s.p.size() * 4 < all.size())) {
+        s.p = all;
+        s.guessed = true;
+    }
+    if (!s.cut && !s.guessed) drop_dents(&s);
     return s;
 }
 
@@ -535,6 +685,19 @@ bool end_line(const SidePts& s, bool start, V* at, V* dir) {
     return true;
 }
 
+// Largest distance of a side from the straight line between its corners.
+double largest_bow(const PageOutline& page, const bool skip[4] = nullptr) {
+    static const int ends[4][2] = {{0, 1}, {1, 2}, {3, 2}, {0, 3}};
+    double most = 0;
+    for (int s = 0; s < 4; ++s) {
+        if (skip && skip[s]) continue;
+        const PointF &a = page.quad.p[ends[s][0]], &b = page.quad.p[ends[s][1]];
+        const double ex = b.x - a.x, ey = b.y - a.y, l = std::max(std::hypot(ex, ey), 1e-6);
+        for (const PointF& p : page.side[s]) most = std::max(most, std::fabs((p.x - a.x) * ey - (p.y - a.y) * ex) / l);
+    }
+    return most;
+}
+
 }  // namespace
 
 void page_input(const ImageView& photo, float* dst) {
@@ -578,6 +741,8 @@ PageOutline page_from_maps(const float* maps, float score, int width, int height
     if (ring.size() < 24) return out;
     std::vector<Peak> peaks = corner_peaks(maps + 2 * plane);
     ring = extend_corners(ring, &peaks);
+    mark_hidden(maps + 3 * plane, &ring);
+    ring = uncover_corners(ring, maps + 3 * plane, &peaks);
     int pick[4];
     double cost = 0;
     if (!ring_corners(ring, peaks, pick, &cost)) return out;
@@ -620,6 +785,12 @@ PageOutline page_from_maps(const float* maps, float score, int width, int height
             // Close to the photo's border only half of the corner's spot is visible,
             // so its centre says little.
             const bool half = peak && depth(peak->at) < 3;
+            // Under a finger the outline is rounded off and the spot is blurred,
+            // but the visible parts of both sides still point at the corner.
+            if (ok && ring.cut[pick[i]] == Ring::HIDDEN && !before.guessed && !after.guessed && len(x - at) < 14 && (!peak || len(x - peak->at) < 8)) {
+                corner[i] = x;
+                continue;
+            }
             if (ok && before.all_cut() && after.all_cut()) corner[i] = x;
             else if (ok && (out_by > -0.01 || len(x - at) < 5) && (!peak || half || len(x - peak->at) < 1.6)) corner[i] = x;
             else if (peak) corner[i] = peak->at;
@@ -649,7 +820,6 @@ PageOutline page_from_maps(const float* maps, float score, int width, int height
     }
     static const int ends[4][2] = {{0, 1}, {1, 2}, {3, 2}, {0, 3}};
     const double diag = std::hypot(width, height);
-    double worst = 0;
     bool curves_known = true;
     for (int s = 0; s < 4; ++s) {
         const int a = from[ends[s][0]], b = from[ends[s][1]];
@@ -678,8 +848,15 @@ PageOutline page_from_maps(const float* maps, float score, int width, int height
             else curves_known = false;
         } else {
             // The curve passes through both corners: fit y(t) = t (1 - t) q(t),
-            // with a constant q for a side that is only partly in the photo.
-            Fit fit(partly ? 1 : 3);
+            // with a constant q for a side that is only partly visible.
+            double gap = 0, reached = 0;
+            for (const V& p : sp.p) {
+                const double t = dot(p - pa, d) / l2;
+                gap = std::max(gap, t - reached);
+                reached = std::max(reached, t);
+            }
+            gap = std::max(gap, 1 - reached);
+            Fit fit(partly || (sp.hidden && (sp.guessed || gap > 0.25)) ? 1 : 3);
             for (const V& p : sp.p) {
                 const V e = p - pa;
                 const double t = dot(e, d) / l2, g = t * (1 - t);
@@ -704,12 +881,9 @@ PageOutline page_from_maps(const float* maps, float score, int width, int height
             const double t = static_cast<double>(i) / (kSidePoints - 1);
             const V p = pa + d * t + nn * (t * (1 - t) * curve.at(t));
             out.side[s][i] = to_photo(p);
-            const PointF &q0 = out.quad.p[ends[s][0]], &q1 = out.quad.p[ends[s][1]];
-            const double ex = q1.x - q0.x, ey = q1.y - q0.y;
-            worst = std::max(worst, std::fabs((out.side[s][i].x - q0.x) * ey - (out.side[s][i].y - q0.y) * ex) / std::max(std::hypot(ex, ey), 1e-6));
         }
     }
-    out.bend = curves_known ? static_cast<float>(worst / diag) : 0;
+    out.bend = curves_known ? static_cast<float>(largest_bow(out) / diag) : 0;
 
     // Confidence: a page is present, the network is sure where it is, and
     // four corners explain its outline.
@@ -765,7 +939,13 @@ V along(const std::vector<V>& line, double t) {
 
 struct Shift {
     bool ok = false;
-    Poly by;  // distance along the normal, in photo pixels, over t
+    Poly by;              // distance along the normal, in photo pixels, over t
+    double strength = 0;  // how clear the edge is, 0..1
+    bool hidden = false;  // not ok because fingers cover most of it
+    // The straight line that most of the visible edge lies on, and the share.
+    V a, b;
+    double share = 0;
+    bool straight = false;  // nothing speaks for a curve instead
 };
 
 // Finds the strongest smooth edge within reach of a side.
@@ -778,13 +958,17 @@ Shift snap_side(const Sampler& photo, const float* hand, const std::vector<V>& l
     const int R = static_cast<int>(std::ceil(reach / step)), K = 2 * R + 1, P = K + 4;
     std::vector<float> prof(static_cast<size_t>(P) * 3), g(static_cast<size_t>(M) * K, 0.0f);
     std::vector<uint8_t> use(M, 1);
+    std::vector<V> mid(M), out(M);
+    int skin = 0;
     for (int i = 0; i < M; ++i) {
         const double t = 0.02 + 0.96 * i / (M - 1);
         const V p = along(line, t), d = along(line, t + 0.03) - along(line, t - 0.03);
         const V tan = d * (1 / std::max(len(d), 1e-9)), nor{tan.y, -tan.x};
+        mid[i] = p;
+        out[i] = nor;
         const double mx = (flip ? p.y : p.x) / hx, my = (flip ? p.x : p.y) / hy;
         const int ix = std::clamp(static_cast<int>(mx), 0, MW - 1), iy = std::clamp(static_cast<int>(my), 0, MH - 1);
-        if (hand[iy * MW + ix] > 0.4f) { use[i] = 0; continue; }
+        if (hand[iy * MW + ix] > 0.4f) { use[i] = 0; ++skin; continue; }
         std::fill(prof.begin(), prof.end(), 0.0f);
         const double gap = std::min(l / M / T, 3.0);
         for (int o = 0; o < P && use[i]; ++o)
@@ -805,6 +989,7 @@ Shift snap_side(const Sampler& photo, const float* hand, const std::vector<V>& l
         }
     }
     const int used = static_cast<int>(std::count(use.begin(), use.end(), 1));
+    s.hidden = skin > M / 2;
     if (used < M / 4) return s;
     std::vector<float> all;
     for (int i = 0; i < M; ++i)
@@ -847,12 +1032,30 @@ Shift snap_side(const Sampler& photo, const float* hand, const std::vector<V>& l
         if (use[i]) { w[i] = q[o] / (q[o] + noise); strong += w[i]; }
         o += back[static_cast<size_t>(i) * K + o];
     }
-    if (strong / used < 0.42) return s;
+    s.strength = strong / used;
+    const auto t_of = [](int i) { return 0.02 + 0.96 * i / (M - 1); };
+    std::vector<V> seen;
+    std::vector<double> weight;
+    for (int i = 0; i < M; ++i)
+        if (use[i]) { seen.push_back(mid[i] + out[i] * off[i]); weight.push_back(w[i]); }
+    const double tol = std::max(1.0, 0.1 * reach);
+    V at, dir;
+    s.share = straight_line(seen, weight, tol, &at, &dir);
+    s.a = at + dir * dot(line.front() - at, dir);
+    s.b = at + dir * dot(line.back() - at, dir);
+    if (s.strength < 0.42) return s;
+    // Only a straight shift where a long piece is hidden: a free curve would
+    // swing out there.
+    int gap = 0, run = 0;
+    for (int i = 0; i < M; ++i) {
+        run = use[i] ? 0 : run + 1;
+        gap = std::max(gap, run);
+    }
     Poly fit;
     for (int round = 0; round < 3; ++round) {
-        Fit f(used > M / 2 ? 4 : 2);
+        Fit f(used > M / 2 && gap < M / 5 ? 4 : 2);
         for (int i = 0; i < M; ++i) {
-            const double t = 0.02 + 0.96 * i / (M - 1);
+            const double t = t_of(i);
             const double r = round ? (off[i] - fit.at(t)) / std::max(1.0, 0.12 * reach) : 0;
             f.add(t, off[i], w[i] / (1 + r * r * r * r));
         }
@@ -862,6 +1065,17 @@ Shift snap_side(const Sampler& photo, const float* hand, const std::vector<V>& l
         if (!(std::fabs(fit.at(i / 8.0)) <= 1.25 * reach)) return s;
     s.by = fit;
     s.ok = true;
+    double on = 0;
+    for (int i = 0; i < M; ++i)
+        if (std::fabs(off[i] - fit.at(t_of(i))) < tol) on += w[i];
+    // A corner that curls up leaves the line at one end only.
+    const size_t few = seen.size() / 6;
+    const auto leaves = [&](size_t from) {
+        int c = 0;
+        for (size_t i = from; i < from + few; ++i) c += std::fabs(cross(dir, seen[i] - at)) > 2 * tol;
+        return c * 2 > static_cast<int>(few);
+    };
+    s.straight = s.share > 0.6 && s.share > on / std::max(strong, 1e-9) - 0.1 && !leaves(0) && !leaves(seen.size() - few);
     return s;
 }
 
@@ -876,11 +1090,32 @@ void refine_outline(const ImageView& photo, const float* maps, PageOutline* page
     const Sampler sampler(photo);
     static const int ends[4][2] = {{0, 1}, {1, 2}, {3, 2}, {0, 3}};
     std::vector<V> line[4];
+    bool straight[4] = {false, false, false, false}, hidden[4] = {false, false, false, false};
     for (int s = 0; s < 4; ++s) {
         for (const PointF& p : page->side[s]) line[s].push_back({p.x, p.y});
         if (page->cut & (1 << s)) continue;
-        const Shift m = snap_side(sampler, maps + 3 * MW * MH, line[s], 1.5 * unit, hx, hy, flip);
+        const auto snap = [&](const std::vector<V>& l) { return snap_side(sampler, maps + 3 * MW * MH, l, 1.5 * unit, hx, hy, flip); };
+        const auto between = [](V a, V b) {
+            std::vector<V> l(kSidePoints);
+            for (int i = 0; i < kSidePoints; ++i) l[static_cast<size_t>(i)] = a + (b - a) * (static_cast<double>(i) / (kSidePoints - 1));
+            return l;
+        };
+        Shift m = snap(line[s]);
+        if (!m.straight && m.share > 0.35) {
+            // A good part lies on a straight line. Does that line follow an edge
+            // all along, also where the network's outline was too far away?
+            const Shift again = snap(between(m.a, m.b));
+            if (again.ok && again.straight && again.strength > 0.9 * m.strength) m = again;
+        }
+        hidden[s] = m.hidden && !m.ok;
         if (!m.ok) continue;
+        if (m.straight) {
+            // The edge that can be seen is a straight line. A curve would only
+            // follow noise, and the line tells how it goes on under a finger.
+            straight[s] = true;
+            line[s] = between(m.a, m.b);
+            continue;
+        }
         std::vector<V> moved(line[s]);
         for (int i = 0; i < kSidePoints; ++i) {
             const double t = static_cast<double>(i) / (kSidePoints - 1);
@@ -911,7 +1146,15 @@ void refine_outline(const ImageView& photo, const float* maps, PageOutline* page
         bool ok;
         const V x = crossing(at[0], dir[0], at[1], dir[1], &ok);
         const V old{page->quad.p[c].x, page->quad.p[c].y};
-        if (ok && len(x - old) < 4 * unit) q.p[c] = {static_cast<float>(x.x), static_cast<float>(x.y)};
+        const bool sure = straight[meet[c][0]] && straight[meet[c][1]];
+        if (ok && len(x - old) < (sure ? 12 : 4) * unit) q.p[c] = {static_cast<float>(x.x), static_cast<float>(x.y)};
+        else
+            for (int k = 0; k < 2; ++k) {
+                // At least onto the side that is known.
+                if (!straight[meet[c][k]] || straight[meet[c][1 - k]]) continue;
+                const V on = at[k] + dir[k] * (dot(old - at[k], dir[k]) / dot(dir[k], dir[k]));
+                q.p[c] = {static_cast<float>(on.x), static_cast<float>(on.y)};
+            }
     }
     if (!quad_is_convex(q)) return;
     page->quad = q;
@@ -926,6 +1169,8 @@ void refine_outline(const ImageView& photo, const float* maps, PageOutline* page
             page->side[s][i] = {static_cast<float>(p.x), static_cast<float>(p.y)};
         }
     }
+    // How far a side under fingers bulges is a guess, and does not make a page bent.
+    if (page->bend > 0) page->bend = static_cast<float>(largest_bow(*page, hidden) / std::hypot(photo.width, photo.height));
 }
 
 }  // namespace aq

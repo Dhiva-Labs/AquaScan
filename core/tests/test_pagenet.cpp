@@ -317,6 +317,80 @@ TEST(refine_keeps_the_corners_of_bent_pages) {
     CHECK(after < 2.5);
 }
 
+// A finger: everything within `r` of the line from (x0, y0) to (x1, y1), in photo pixels.
+struct Finger {
+    float x0, y0, x1, y1, r;
+    bool covers(float x, float y, float more = 0) const {
+        const float dx = x1 - x0, dy = y1 - y0, t = std::clamp(((x - x0) * dx + (y - y0) * dy) / (dx * dx + dy * dy), 0.0f, 1.0f);
+        return std::hypot(x - x0 - t * dx, y - y0 - t * dy) < r + more;
+    }
+};
+
+TEST(a_finger_on_the_edge_does_not_bend_the_page) {
+    // Flat pages and bent ones, 768 x 1024. Under the finger the network's
+    // outline bulges, or cuts off the corner.
+    const auto look = [](float sag, const std::vector<Finger>& fingers, float bulge, const char* what, bool corner, bool noticed = true) {
+        const auto edge = [&](float x, float y) { const float u = (x - 122) / 520; return y + 4 * sag * u * (1 - u); };
+        const aq::Quad truth{{{122, 130}, {642, 130}, {642, 870}, {122, 870}}};
+        const auto on_page = [&](float x, float y) { return x > 122 && x < 642 && y > edge(x, 130) && y < edge(x, 870); };
+        const auto under = [&](float x, float y, float more) {
+            return std::any_of(fingers.begin(), fingers.end(), [&](const Finger& f) { return f.covers(x, y, more); });
+        };
+        aq::Image photo(768, 1024, 3);
+        for (int y = 0; y < 1024; ++y)
+            for (int x = 0; x < 768; ++x) {
+                const bool skin = under(x + 0.5f, y + 0.5f, 0), in = on_page(x + 0.5f, y + 0.5f);
+                const int rgb[3] = {skin ? 205 : in ? 225 : 110, skin ? 150 : in ? 225 : 90, skin ? 125 : in ? 220 : 70};
+                for (int c = 0; c < 3; ++c) photo.at(x, y, c) = static_cast<uint8_t>(rgb[c] + rnd(-8, 8));
+            }
+        std::vector<float> maps(4 * kPlane, 0.0f);
+        for (int y = 0; y < kMapHeight; ++y)
+            for (int x = 0; x < kMapWidth; ++x) {
+                int n = 0, skin = 0;
+                for (int s = 0; s < 64; ++s) {
+                    const float px = 8 * (x + (s % 8 + 0.5f) / 8), py = 8 * (y + (s / 8 + 0.5f) / 8);
+                    const bool f = under(px, py, 0);
+                    skin += f;
+                    // Grows or shrinks towards the middle of the page.
+                    const float k = under(px, py, 12) ? 1 + bulge / 300 : 1;
+                    n += on_page(382 + (px - 382) / k, 500 + (py - 500) / k);
+                }
+                const int i = y * kMapWidth + x;
+                maps[i] = n / 64.0f;
+                maps[kPlane + i] = n > 0 && n < 64 ? 1.0f : 0.0f;
+                maps[3 * kPlane + i] = noticed ? skin / 64.0f : 0.0f;
+                for (const aq::PointF& c : truth.p) {
+                    const float dx = x + 0.5f - c.x / 8, dy = y + 0.5f - c.y / 8, heat = std::exp(-(dx * dx + dy * dy) / 4.5f);
+                    if (!under(c.x, c.y, 0)) maps[2 * kPlane + i] = std::max(maps[2 * kPlane + i], heat);
+                }
+            }
+        aq::PageOutline p = aq::page_from_maps(maps.data(), 1, 768, 1024);
+        CHECK_MSG(p.found, "%s", what);
+        aq::refine_outline(photo, maps.data(), &p);
+        double off = 0;
+        for (const int side : {0, 2})
+            for (const aq::PointF& q : p.side[side]) off = std::max(off, std::fabs(static_cast<double>(q.y) - edge(q.x, side ? 870 : 130)));
+        for (const int side : {1, 3})
+            for (const aq::PointF& q : p.side[side]) off = std::max(off, std::fabs(static_cast<double>(q.x) - (side == 1 ? 642 : 122)));
+        std::printf("    %s: bend %.4f, corners off by %.1f, sides by %.1f\n", what, p.bend, worst(p.quad, truth), off);
+        CHECK_MSG(sag == 0 ? p.bend < 0.002f : p.bend > 0.01f, "%s: bend %.4f", what, p.bend);
+        CHECK_MSG(worst(p.quad, truth) < (corner ? 6 : 3), "%s: corners off by %.1f", what, worst(p.quad, truth));
+        if (sag == 0) CHECK_MSG(off < (corner ? 6 : 3), "%s: sides off by %.1f", what, off);
+        else CHECK_MSG(off < 12, "%s: sides off by %.1f", what, off);
+    };
+    const Finger right{800, 480, 590, 500, 45}, left{-40, 560, 180, 540, 50}, below{380, 1060, 400, 800, 42}, top_left{-20, 40, 170, 180, 45};
+    look(0, {right}, 22, "flat, finger on the right", false);
+    look(0, {right}, -22, "flat, finger on the right, cut in", false);
+    look(0, {right, left}, 18, "flat, thumbs on both sides", false);
+    look(0, {below, left}, 26, "flat, fingers below and on the left", false);
+    look(0, {top_left}, -30, "flat, finger over a corner", true);
+    look(0, {right}, 22, "flat, finger the network missed", false, false);
+    look(0, {below, left}, -26, "flat, two fingers the network missed", false, false);
+    look(45, {right}, 18, "bent, finger on a straight side", false);
+    look(45, {below}, 18, "bent, finger on a bent side", false);
+    look(-45, {right, left}, -18, "bent the other way, thumbs on both sides", false);
+}
+
 TEST(page_input_is_normalised_and_transposed) {
     aq::Image img(400, 300, 3);
     for (int y = 0; y < 300; ++y)
