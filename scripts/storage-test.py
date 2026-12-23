@@ -6,7 +6,8 @@ Usage: storage-test.py app-debug.apk
 
 Installs a debug build (its files can be read with run-as), then
  - starts it with a PDF from before encryption and leftovers of a crash,
- - scans a page and saves it as a PDF,
+ - scans a page and saves it as a PDF (or imports a picture, where the
+   emulator has no camera),
  - reads the documents the way another app does after Share or Open,
 and looks at every file the app keeps. The emulator must allow "adb root"
 (a google_apis image) for the last part.
@@ -16,6 +17,8 @@ import subprocess
 import sys
 import tempfile
 import time
+
+import phone
 
 PKG = "com.dhivalabs.aquascan"
 INPUT = "/data/local/tmp/aquascan-storage-test"
@@ -115,12 +118,6 @@ def until(condition, seconds: float) -> bool:
     return False
 
 
-def camera_is_open() -> bool:
-    """True once the system lists the app as a user of the camera."""
-    state = adb("shell", "dumpsys media.camera", ok=False).decode(errors="replace")
-    return PKG in state.partition("Active Camera Clients")[2].partition("Allowed user IDs")[0]
-
-
 def two_page_pdf() -> bytes:
     objects = [
         b"<< /Type /Catalog /Pages 2 0 R >>",
@@ -166,7 +163,8 @@ def saved(path: str) -> int:
 
 def main() -> None:
     global SDK
-    SDK = int(adb("shell", "getprop ro.build.version.sdk"))
+    phone.only_on_an_emulator()
+    SDK = phone.sdk()
     adb("uninstall", PKG, ok=False)
     adb("install", "-g", sys.argv[1])
     old = two_page_pdf()
@@ -200,11 +198,17 @@ def main() -> None:
     if not ready:
         what_the_app_does()
 
-    tap("Scan")
-    # The button is there before the camera is, and a photo taken that early fails.
-    check("the camera opens", until(camera_is_open, 40))
-    tap("Capture", 40)
-    tap("Review 1 page", 60)
+    if phone.has_camera():
+        tap("Scan")
+        # The button is there before the camera is, and a photo taken that early fails.
+        check("the camera opens", until(lambda: phone.camera_is_open(PKG), 40))
+        tap("Capture", 40)
+        tap("Review 1 page", 60)
+    else:
+        phone.put_picture()
+        tap("Import photos")
+        check("the picture is offered", until(lambda: phone.tile(screen()), 60))
+        adb("shell", "input tap {} {}".format(*(phone.tile(screen()) or (0, 0))))
     until(lambda: files("files/originals"), 10)
     photos = files("files/originals")
     check("the photo of the scan in progress is kept", len(photos) == 1, photos)

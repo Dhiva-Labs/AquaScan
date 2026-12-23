@@ -14,85 +14,15 @@ which a missing class or native method shows only when it is used. The emulator'
 camera sees a room without any text, and the picture is an easy one, so how well
 text is read is not tested here. The screens it saw are kept in smoke/.
 """
-import math
 import pathlib
 import re
-import struct
 import subprocess
 import sys
 import time
-import zlib
+
+from phone import WORDS, Failed, adb, camera_is_open, has_camera, only_on_an_emulator, put_picture, tile
 
 OUT = pathlib.Path("smoke")
-PICTURE = "aquascan-words.png"
-WORDS = ["WHITE MILK", "TEN TALL MEN", "LIFT THE LATHE", "HEAT THE KILN"]
-# The strokes of each letter, on a field 2 wide and 3 high.
-STROKES = {
-    "A": [(0, 3, 1, 0), (1, 0, 2, 3), (0.4, 2, 1.6, 2)],
-    "E": [(0, 0, 0, 3), (0, 0, 2, 0), (0, 1.5, 1.6, 1.5), (0, 3, 2, 3)],
-    "F": [(0, 0, 0, 3), (0, 0, 2, 0), (0, 1.5, 1.6, 1.5)],
-    "H": [(0, 0, 0, 3), (2, 0, 2, 3), (0, 1.5, 2, 1.5)],
-    "I": [(1, 0, 1, 3)],
-    "K": [(0, 0, 0, 3), (2, 0, 0, 1.8), (0.7, 1.2, 2, 3)],
-    "L": [(0, 0, 0, 3), (0, 3, 2, 3)],
-    "M": [(0, 0, 0, 3), (0, 0, 1, 2), (1, 2, 2, 0), (2, 0, 2, 3)],
-    "N": [(0, 0, 0, 3), (0, 0, 2, 3), (2, 0, 2, 3)],
-    "T": [(0, 0, 2, 0), (1, 0, 1, 3)],
-    "W": [(0, 0, 0.5, 3), (0.5, 3, 1, 1), (1, 1, 1.5, 3), (1.5, 3, 2, 0)],
-}
-
-
-class Failed(Exception):
-    pass
-
-
-def adb(*args: str, ok: bool = True) -> str:
-    p = subprocess.run(["adb", *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=180)
-    text = p.stdout.decode(errors="replace")
-    if ok and p.returncode:
-        raise Failed(f"adb {' '.join(args)}: {text.strip()[-500:]}")
-    return text
-
-
-def picture() -> bytes:
-    """A white page with [WORDS] on it, as a PNG."""
-    w, h, size, half = 1000, 1300, 22, 4
-    rows = [bytearray(b"\xff" * w) for _ in range(h)]
-    for n, line in enumerate(WORDS):
-        for i, letter in enumerate(line):
-            left, top = 90 + i * 2.8 * size, 200 + n * 200
-            for x0, y0, x1, y1 in STROKES.get(letter, []):
-                x0, x1, y0, y1 = left + x0 * size, left + x1 * size, top + y0 * size, top + y1 * size
-                dx, dy = x1 - x0, y1 - y0
-                for y in range(int(min(y0, y1) - 6), int(max(y0, y1) + 7)):
-                    for x in range(int(min(x0, x1) - 6), int(max(x0, x1) + 7)):
-                        t = max(0.0, min(1.0, ((x - x0) * dx + (y - y0) * dy) / (dx * dx + dy * dy)))
-                        away = math.hypot(x - x0 - t * dx, y - y0 - t * dy) - half
-                        rows[y][x] = min(rows[y][x], int(255 * max(0.0, min(1.0, away + 0.5))))
-
-    def chunk(kind: bytes, data: bytes) -> bytes:
-        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
-    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 0, 0, 0, 0))
-            + chunk(b"IDAT", zlib.compress(b"".join(b"\0" + r for r in rows))) + chunk(b"IEND", b""))
-
-
-def put_picture() -> None:
-    """Puts [picture] where the phone keeps its photos."""
-    file = OUT / PICTURE
-    file.write_bytes(picture())
-    adb("push", str(file), f"/sdcard/Pictures/{PICTURE}")
-    # The way to have it noticed changed with Android 10 and 11.
-    said = [adb("shell", command + " 2>&1", ok=False) for command in (
-        f"am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Pictures/{PICTURE}",
-        f"content call --uri content://media --method scan_file --arg /storage/emulated/0/Pictures/{PICTURE}",
-        "content call --uri content://media --method scan_volume --arg external_primary",
-    )]
-    for _ in range(30):
-        listed = adb("shell", "content query --uri content://media/external/images/media --projection _display_name 2>&1", ok=False)
-        if PICTURE in listed:
-            return
-        time.sleep(1)
-    print(f"The phone's list of photos does not have the picture: {listed}\n" + "\n".join(said), flush=True)
 
 
 def places(xml: str) -> str:
@@ -155,14 +85,17 @@ class Walk:
             adb("shell", f"input swipe {x} {y - 30} 10 {y - 30} 600")
             time.sleep(1)
 
-    def import_picture(self) -> None:
-        """Through the system's photo picker, or the list of files on versions without one."""
-        self.tap("Import")
-        self.tap(rf"Photo taken on .*|{re.escape(PICTURE)}.*", 60)
+    def import_picture(self, button: str, pages: str) -> None:
+        self.tap(button)
+        end = time.time() + 60
+        while not (place := tile(xml := self.screen())):
+            if time.time() > end:
+                raise Failed(f"the picture is not offered. There is:\n{places(xml)}")
+            time.sleep(1)
+        adb("shell", "input tap {} {}".format(*place))
         if not re.search(pattern("Save PDF"), self.see(r"Save PDF|Add \(1\)|Add|Done|Open|OPEN|Select|SELECT")):
             self.tap(r"Add \(1\)|Add|Done|Open|OPEN|Select|SELECT")
-        # On a small screen, the second page itself is further down.
-        self.see("2 pages", 60)
+        self.see(pages, 60)
 
     def copy_a_word(self) -> None:
         """With the text field's own menu and keys, which other clipboard code answers than the Copy button."""
@@ -241,18 +174,23 @@ class Walk:
         self.tap("System")
         self.back()
 
-        # The emulator's camera shows a room; the camera permission was given by "install -g".
-        self.tap("Scan")
-        # The button is there before the camera is, and a photo taken that early fails.
-        end = time.time() + 60
-        while self.package not in adb("shell", "dumpsys media.camera", ok=False).partition("Active Camera Clients")[2].partition("Allowed user IDs")[0]:
-            if time.time() > end:
-                raise Failed("the camera does not open")
-            time.sleep(1)
-        self.tap("Capture", 60)
-        self.tap("Review 1 page", 60)
-        self.see("Save PDF", 60)
-        self.import_picture()
+        # Without a camera, the first page is a picture, too.
+        if has_camera():
+            # It shows a room; the camera permission was given by "install -g".
+            self.tap("Scan")
+            # The button is there before the camera is, and a photo taken that early fails.
+            end = time.time() + 60
+            while not camera_is_open(self.package):
+                if time.time() > end:
+                    raise Failed("the camera does not open")
+                time.sleep(1)
+            self.tap("Capture", 60)
+            self.tap("Review 1 page", 60)
+            self.see("1 page", 60)
+        else:
+            self.import_picture("Import photos", "1 page")
+        # On a small screen, only the first page itself shows.
+        self.import_picture("Import", "2 pages")
         # Text recognition, with its library and models: an error leaves the review open.
         self.scroll_to("Copy text", "Import|Rotate|Crop")
         self.tap("Copy text")
@@ -284,6 +222,7 @@ class Walk:
 def main() -> None:
     if len(sys.argv) < 2:
         sys.exit(__doc__)
+    only_on_an_emulator()
     OUT.mkdir(exist_ok=True)
     # The storage test needs root, but the system does not know root as a user of its photos.
     adb("unroot", ok=False)
@@ -301,7 +240,11 @@ def main() -> None:
         except (Failed, subprocess.TimeoutExpired) as e:
             failed += 1
             print(f"::error title=Smoke test::{walk.name}: {str(e).splitlines()[0]}\n{e}", flush=True)
-            (OUT / f"{walk.name}-log.txt").write_text(adb("logcat", "-d", ok=False))
+            log = adb("logcat", "-d", ok=False)
+            (OUT / f"{walk.name}-log.txt").write_text(log)
+            pid = walk.pid()
+            lines = [x[:300] for x in log.splitlines() if re.match(rf"\S+ \S+ +{pid or '-'} +\d+ [IWEF] ", x) or "ActivityManager: Process " in x]
+            print("\n".join([f"--- log of the app (process {pid or 'gone'})", *lines[-80:]]), flush=True)
     sys.exit(1 if failed else 0)
 
 
