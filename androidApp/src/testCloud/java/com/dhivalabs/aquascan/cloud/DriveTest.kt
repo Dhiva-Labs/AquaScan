@@ -227,6 +227,8 @@ class DriveTest {
         val f = document("Private.pdf", bytes(500))
         val sync = startWithALockedRecord(f)
         sync.cancelWaiting()
+        // Otherwise the record can open before that, and shows for a moment.
+        until("marked") { records.parentFile.list()!!.any { it.endsWith("-ended") } }
         sync.unlock()
         never("uploaded") { google.files.isNotEmpty() || sync.state(f) != null }
     }
