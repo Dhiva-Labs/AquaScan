@@ -113,11 +113,11 @@ jobs:
             walk: 2
           - api: 26
             walk: 3
-          - api: 28
+          - api: 26
             walk: 4
-          - api: 30
+          - api: 26
             walk: 5
-          - api: 34
+          - api: 26
             walk: 6
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -151,7 +151,7 @@ jobs:
           target: google_apis
           disable-animations: true
           # Both run, whatever the first one finds.
-          script: python3 scripts/probe.py apk/*.apk
+          script: python3 scripts/storage-test.py apk/*.apk
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:

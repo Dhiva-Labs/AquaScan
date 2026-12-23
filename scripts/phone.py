@@ -108,6 +108,24 @@ def camera_is_open(package: str) -> bool:
     return package in clients.partition("Allowed user IDs")[0]
 
 
+def close_keyboard() -> bool:
+    """
+    True when it was open. On a fresh emulator with Android 8 it shows a tip in
+    a bubble above its keys, which takes the taps for the buttons below it.
+    """
+    def is_open() -> bool:
+        return "mInputShown=true" in adb("shell", "dumpsys input_method", ok=False)
+
+    if not is_open():
+        return False
+    adb("shell", "input keyevent KEYCODE_BACK")
+    end = time.time() + 15
+    while is_open() and time.time() < end:
+        time.sleep(1)
+    time.sleep(2)  # what it covered moves down
+    return True
+
+
 def touch(x: int, y: int) -> None:
     """
     With a finger on the emulator's own screen. The taps of "input" do not say

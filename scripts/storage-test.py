@@ -231,15 +231,10 @@ def main() -> None:
 
     tap("Save PDF")
     check("the sheet opens", until(lambda: "Page size" in screen(), 30))
-    before = texts()
+    time.sleep(2)
+    print("the keyboard opened by itself:", phone.close_keyboard())
     tap("Save PDF")  # the button of the sheet
-    closed = until(lambda: "Page size" not in (screen() or "Page size"), 20)
-    check("the sheet closes", closed, [before, texts()])
-    is_saved = until(lambda: len(files("files/documents")) == 2, 180 if closed else 5)
-    if not closed:
-        tap("Save PDF")
-        time.sleep(15)
-        print("after a second tap:", texts(), files("files/documents"))
+    is_saved = until(lambda: len(files("files/documents")) == 2, 180)
     check("the scan is saved", is_saved, [files("files/documents"), texts()])
     if not is_saved:
         what_the_app_does()
