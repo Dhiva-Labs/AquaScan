@@ -5,7 +5,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -19,6 +18,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /** Where Google's servers are. Tests use their own. */
 internal class Google(
@@ -80,9 +80,12 @@ internal object Http {
             throw NetworkException()
         }
         val ended = AtomicBoolean()
+        // Android does not limit how long sending takes, and a dead connection can swallow it for a quarter of an hour.
+        val sendBy = AtomicLong(Long.MAX_VALUE)
+        fun sending(on: Boolean) = sendBy.set(if (on) System.nanoTime() / 1_000_000 + timeoutMs else Long.MAX_VALUE)
         val closer = launch(Dispatchers.IO, CoroutineStart.UNDISPATCHED) {
             try {
-                awaitCancellation()
+                while (System.nanoTime() / 1_000_000 < sendBy.get()) delay(minOf(1_000L, timeoutMs.toLong()))
             } finally {
                 // It does nothing before there is a connection, so once can be too early.
                 withContext(NonCancellable) {
@@ -115,6 +118,7 @@ internal object Http {
                             val n = bodyStream.first.read(buf, 0, minOf(buf.size.toLong(), left).toInt())
                             if (n < 0) throw IOException("the document ended early")
                             readingDocument = false
+                            sending(true)
                             out.write(buf, 0, n)
                             left -= n
                         }
@@ -123,7 +127,10 @@ internal object Http {
                 body != null -> {
                     c.doOutput = true
                     c.setFixedLengthStreamingMode(body.size)
-                    c.outputStream.use { it.write(body) }
+                    c.outputStream.use {
+                        sending(true)
+                        it.write(body)
+                    }
                 }
                 method == "PUT" || method == "POST" -> {
                     c.doOutput = true
@@ -131,6 +138,7 @@ internal object Http {
                     c.outputStream.close()
                 }
             }
+            sending(false)  // from here on readTimeout counts
             val code = c.responseCode
             val stream = if (code >= 400) c.errorStream else c.inputStream
             val text = stream?.use { read(it) }.orEmpty()

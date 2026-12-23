@@ -104,9 +104,6 @@ class DriveSync internal constructor(
     /** The records on disk cannot be opened right now and must not be replaced. Only touched on [serial]. */
     private var unread = true
 
-    /** Records whose key is gone, maybe only for a while. New ones have taken their place. */
-    private val lockedFile = File(stateFile.path + ".locked")
-
     /** Uploads whose document was not found once. Only touched on [serial]. */
     private val missed = HashSet<String>()
 
@@ -144,7 +141,7 @@ class DriveSync internal constructor(
     }
 
     private fun queued(old: Entry?, modified: Long): Entry = when {
-        old == null || old.modified != modified -> newEntry(modified, auto = false)
+        old == null || !sameSave(old.modified, modified) -> newEntry(modified, auto = false)
         old.state == UploadState.Uploading -> old.copy(auto = false)
         // The Drive id and the session stay: a copy that is there already, or partly, is not sent again.
         else -> old.copy(state = UploadState.Queued, auto = false, error = null, retryAt = 0, attempts = 0)
@@ -179,7 +176,7 @@ class DriveSync internal constructor(
     override fun statusText(file: File): String? {
         val all by entries.collectAsState()
         val on by connected.collectAsState()
-        val e = all[file.name]?.takeIf { it.modified == file.lastModified() }
+        val e = all[file.name]?.takeIf { sameSave(it.modified, file.lastModified()) }
         return uploadLabel(e?.state, e?.error, on)
     }
 
@@ -232,7 +229,7 @@ class DriveSync internal constructor(
                 if (!wanted) return@launch
                 if (!openUrl(p.url)) cancelSignIn()
                 val t = p.finish()
-                val account = api.account(t)
+                val account = p.whenOnline { api.account(t) }
                 // From here on "Cancel" comes too late.
                 mine = take(a)
                 if (mine) {
@@ -262,7 +259,7 @@ class DriveSync internal constructor(
         if (account.isNotEmpty() && account == prefs.getString("account", null)) return
         // Records that do not open now must not come back later: they are the other account's.
         if (unread) unread = !stateFile.delete() && stateFile.exists()
-        lockedFile.delete()
+        lockedFiles().forEach { it.delete() }
         // What waits after a lost sign-in was meant for the other account. Otherwise the
         // user asked for it while none was connected, so it goes to this one.
         val asked: (Entry) -> Boolean = { !signInLost && !it.auto && it.state != UploadState.Uploaded }
@@ -306,11 +303,7 @@ class DriveSync internal constructor(
                     // Uploaded files stay in Drive; local records of them stay too, also when
                     // they were about to be checked, so connecting the same account again
                     // does not upload twice.
-                    change { m ->
-                        m.filterValues { it.state == UploadState.Uploaded || it.driveId != null }.mapValues { (_, e) ->
-                            e.copy(state = UploadState.Uploaded, session = null, error = null, retryAt = 0, attempts = 0)
-                        }
-                    }
+                    change(::inDrive)
                 }
                 if (refresh == null || !auth.revoke(refresh)) {
                     lastError.value = "Disconnected on this phone, but Google could not be told. " +
@@ -321,6 +314,11 @@ class DriveSync internal constructor(
             }
         }
     }
+
+    private fun inDrive(m: Map<String, Entry>): Map<String, Entry> =
+        m.filterValues { it.state == UploadState.Uploaded || it.driveId != null }.mapValues { (_, e) ->
+            e.copy(state = UploadState.Uploaded, session = null, error = null, retryAt = 0, attempts = 0)
+        }
 
     // The worker ----------------------------------------------------------------
 
@@ -498,18 +496,27 @@ class DriveSync internal constructor(
     /** Reads the stored records as soon as they open. On [serial]. */
     private fun readRecords() {
         if (unread) {
-            // Some phones lose a key for good. Once another one works, new records must not wait for the old.
-            val stored = load(stateFile) ?: if (vault.encrypts && stateFile.renameTo(lockedFile)) emptyMap() else return
+            // Their key can be gone for a moment or, on some phones, for good. New records must not
+            // wait for that, so the old ones are put aside.
+            val stored = load(stateFile)
+                ?: if (stateFile.renameTo(File(stateFile.path + LOCKED + System.currentTimeMillis()))) emptyMap() else return
             unread = false
             val new = entries.value
             entries.value = stored + new
             if (new.isNotEmpty()) save(entries.value)
         }
-        if (!lockedFile.exists()) return
-        val back = load(lockedFile) ?: return
-        change { m -> back.filter { (name, e) -> name !in m && File(docs, name).lastModified() == e.modified } + m }
-        if (saveFailures == 0) lockedFile.delete()
+        for (file in lockedFiles()) {
+            val old = load(file) ?: continue
+            // After "Disconnect" only what is in Drive counts, as it does there.
+            val back = if (connected.value || signInLost) old else inDrive(old)
+            change { m -> back.filter { (name, e) -> name !in m && sameSave(File(docs, name).lastModified(), e.modified) } + m }
+            if (saveFailures == 0) file.delete()
+        }
     }
+
+    /** Records that did not open when they were needed, the newest first. */
+    private fun lockedFiles(): List<File> =
+        stateFile.parentFile?.listFiles { f -> f.name.startsWith(stateFile.name + LOCKED) }.orEmpty().sortedByDescending { it.name }
 
     /**
      * Stops the running upload if it is this one, without waiting for it to
@@ -609,6 +616,11 @@ class DriveSync internal constructor(
         }
     }
 }
+
+private const val LOCKED = ".locked-"
+
+/** Android 13 and older give the time of a file in whole seconds, newer ones do not: an update must not change what matches. */
+private fun sameSave(a: Long, b: Long) = a / 1000 == b / 1000
 
 private const val SIGN_IN_LOST = "Google Drive access has ended. Connect again to go on."
 

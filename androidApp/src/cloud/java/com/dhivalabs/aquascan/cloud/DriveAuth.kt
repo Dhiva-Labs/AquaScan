@@ -202,13 +202,19 @@ internal class DriveAuth(
         /** Waits for the browser to come back and swaps its code for tokens. Blocking until [cancel]. */
         suspend fun finish(): Tokens {
             val code = server.use { waitForCode(it, state, System.currentTimeMillis() + SIGN_IN_TIMEOUT_MS) }
+            return whenOnline { exchange(code) }
+        }
+
+        /**
+         * The browser is still in front, and Android 15 and later keep apps in the
+         * background off the network. [request] works once AquaScan is back.
+         */
+        suspend fun <T> whenOnline(request: suspend () -> T): T {
             val deadline = System.currentTimeMillis() + EXCHANGE_TIMEOUT_MS
             while (!cancelled) {
                 try {
-                    return exchange(code)
+                    return request()
                 } catch (e: NetworkException) {
-                    // The browser is still in front, and Android 15 and later keep apps
-                    // in the background off the network. It works once AquaScan is back.
                     if (System.currentTimeMillis() > deadline) throw e
                     delay(1_000)
                 }

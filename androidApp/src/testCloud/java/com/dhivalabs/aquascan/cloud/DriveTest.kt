@@ -31,6 +31,7 @@ import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -255,6 +256,26 @@ class DriveTest {
         sealerSeals = true
         sync.connect("mine" to "secret") { url -> assertEquals("mine", parameter(url, "client_id")); false }
         until("the end") { !sync.signingIn.value }
+    }
+
+    /** Disconnect also counts for records that did not open then. */
+    @Test
+    fun lockedRecordsDoNotGoToTheNextAccount() {
+        var sync = start()
+        sync.signIn()
+        google.intercept = { r -> if (r.path.startsWith("/upload")) throw IOException("no network") else null }
+        val f = document("Alice only.pdf", bytes(500))
+        sync.upload(f)
+        until("it waits") { sync.state(f) == UploadState.Failed && runCatching { stored(f.name).getString("state") }.getOrNull() == "Failed" }
+        val lost = keys
+        keys = listOf(LibraryKey(ByteArray(8) { 3 }, ByteArray(32) { 4 }))
+        sync = start()
+        sync.signOut()
+        keys = lost + keys
+        google.intercept = { null }
+        google.account = "bob"
+        sync.signIn()
+        never("sent") { google.files.isNotEmpty() || sync.states.value.isNotEmpty() }
     }
 
     // Races ------------------------------------------------------------------------
@@ -564,8 +585,27 @@ class DriveTest {
     }
 
     @Test
+    fun aDeadConnectionDoesNotHoldUpTheUploads(): Unit = runBlocking {
+        ServerSocket(0, 5, InetAddress.getByName("127.0.0.1")).use { silent ->
+            // Takes what fits into the buffers, and nothing more.
+            val endless = object : java.io.InputStream() {
+                override fun read() = 0
+                override fun read(b: ByteArray, off: Int, len: Int) = len
+            }
+            withTimeout(15_000) {
+                assertFailsWith<NetworkException> {
+                    Http.request("PUT", "http://127.0.0.1:${silent.localPort}/", bodyStream = endless to (1L shl 30), timeoutMs = 1_000)
+                }
+            }
+        }
+    }
+
+    @Test
     fun aRequestEndsWheneverItIsCancelled() = runBlocking {
-        ServerSocket(0, 500, InetAddress.getByName("127.0.0.1")).use { silent ->
+        ServerSocket(0, 50, InetAddress.getByName("127.0.0.1")).use { silent ->
+            // Takes every connection and never answers.
+            val taken = mutableListOf<Socket>()
+            thread { runCatching { while (true) taken += silent.accept() } }
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO).also { scopes += it }
             repeat(100) {
                 val job = scope.launch { Http.request("POST", "http://127.0.0.1:${silent.localPort}/", body = ByteArray(10), timeoutMs = 20_000) }
@@ -667,13 +707,16 @@ class DriveTest {
     fun scanningAgainDuringAnUploadSendsTheNewScan() {
         val sync = start()
         sync.signIn()
+        // Google never gets all of the first one, whatever is still on its way when it is deleted.
         google.slowMs = 60
+        google.cutBodyAt = 1_000_000
         val blurry = document("Receipt.pdf", bytes(2_000_000))
         sync.documentSaved(blurry)
         until("start") { sync.state(blurry) == UploadState.Uploading && google.requests.any { it.path.startsWith("/upload") } }
         blurry.delete()
         sync.forget(blurry)
         google.slowMs = 0
+        google.cutBodyAt = Int.MAX_VALUE
         val sharp = bytes(1_000)
         val again = document("Receipt.pdf", sharp)
         sync.documentSaved(again)
@@ -904,9 +947,35 @@ class DriveTest {
     fun theSignInFinishesOnceTheNetworkIsBack() {
         var drops = 2
         google.intercept = { r -> if (r.path == "/token" && drops-- > 0) throw IOException("in the background") else null }
-        val sync = start()
+        start().apply {
+            signIn()
+            assertTrue(connected.value)
+            signOut()
+        }
+        // Also when it goes away again in the middle.
+        drops = 3
+        google.intercept = { r -> if (r.path == "/drive/v3/about" && drops-- > 0) throw IOException("in the background") else null }
+        start().apply {
+            signIn()
+            assertTrue(connected.value)
+        }
+    }
+
+    /** Android 13 and older give the time of a file in whole seconds. */
+    @Test
+    fun anAndroidUpdateDoesNotMakeSecondCopies() {
+        var sync = start()
         sync.signIn()
-        assertTrue(sync.connected.value)
+        val f = document("A.pdf", bytes(500))
+        sync.documentSaved(f)
+        until("upload") { sync.state(f) == UploadState.Uploaded && runCatching { stored("A.pdf").getString("state") }.getOrNull() == "Uploaded" }
+        val seconds = f.lastModified()
+        assertEquals(0, seconds % 1000)
+        f.setLastModified(seconds + 123)
+        sync = start()
+        sync.uploadAll()
+        never("sent again") { google.files.size != 1 }
+        until("checked") { sync.state(f) == UploadState.Uploaded }
     }
 
     @Test

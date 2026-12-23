@@ -67,10 +67,23 @@ class Walk:
                 raise Failed(f'"{label}" is not on the screen. There is: {there}')
             time.sleep(1)
 
-    def tap(self, label: str, wait: float = 30) -> None:
+    def middle(self, label: str, wait: float = 30) -> tuple[int, int]:
         nodes = [n for n in re.findall(r"<node [^>]*>", self.see(label, wait)) if re.search(pattern(label), n)]
         x0, y0, x1, y1 = map(int, re.search(r'bounds="\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]"', nodes[-1]).groups())
-        adb("shell", f"input tap {(x0 + x1) // 2} {(y0 + y1) // 2}")
+        return (x0 + x1) // 2, (y0 + y1) // 2
+
+    def tap(self, label: str, wait: float = 30) -> None:
+        x, y = self.middle(label, wait)
+        adb("shell", f"input tap {x} {y}")
+
+    def scroll_to(self, label: str, neighbour: str) -> None:
+        """Moves the row that [neighbour] is in to the left until [label] shows."""
+        x, y = self.middle(neighbour)
+        for _ in range(5):
+            if re.search(pattern(label), self.screen()):
+                return
+            adb("shell", f"input swipe {x} {y} 20 {y} 400")
+            time.sleep(1)
 
     def back(self) -> None:
         adb("shell", "input keyevent KEYCODE_BACK")
@@ -121,6 +134,7 @@ class Walk:
         self.tap(r"Done \(1\)|Review 1 page", 60)
         self.see("Save PDF", 60)
         # Text recognition, with its library and models: an error leaves the review open.
+        self.scroll_to("Copy text", "Rotate")
         self.tap("Copy text")
         self.see("Save .txt", 180)
         self.back()

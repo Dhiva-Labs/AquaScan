@@ -89,8 +89,9 @@ internal class FakeGoogle : AutoCloseable {
         val length = headers["content-length"]?.toInt() ?: 0
         val body = ByteArrayOutputStream()
         val buf = ByteArray(64 * 1024)
-        while (body.size() < minOf(length, cutBodyAt)) {
-            val n = input.read(buf, 0, minOf(buf.size, minOf(length, cutBodyAt) - body.size()))
+        val end = minOf(length, cutBodyAt)
+        while (body.size() < end) {
+            val n = input.read(buf, 0, minOf(buf.size, end - body.size()))
             if (n < 0) break
             body.write(buf, 0, n)
             if (slowMs > 0) Thread.sleep(slowMs)
