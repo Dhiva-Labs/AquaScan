@@ -46,8 +46,10 @@ two change together.
 | Steps | 24,500 |
 
 The generator has learned more since: dark and polished tables, large pictures,
-hands of natural size, cables and pens over the edge, washed-out paper. The next
-model will be trained on those photos too.
+hands of natural size, cables and pens over the edge, washed-out paper, crumpled
+sheets, and pages that fill the photo as in an ordinary scan. A model trained
+without those last ones found more flat pages but was less exact on bent sheets
+(overlap 0.911 instead of 0.930), so it did not replace this one.
 
 Results on photos that were never used for training, found with an overlap of
 more than one half:
