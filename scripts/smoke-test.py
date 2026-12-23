@@ -5,20 +5,41 @@
 Usage: smoke-test.py app.apk...
 
 For each APK: installs it on its own, opens the settings (and the Google Drive
-dialog in the cloud build), scans a page, reads its text and saves it as a PDF.
+dialog in the cloud build), scans a page, imports a picture with words on it,
+reads them, copies and pastes one, saves both pages as a PDF, and puts that on
+the device's shared storage.
 Fails when a step is not reached, when the app crashed or restarted, or when
 its windows can be recorded. This is the only test of the optimised builds, in
 which a missing class or native method shows only when it is used. The emulator's
-camera sees a room without any text, so how well text is read is not tested here.
-The screens it saw are kept in smoke/.
+camera sees a room without any text, and the picture is an easy one, so how well
+text is read is not tested here. The screens it saw are kept in smoke/.
 """
+import math
 import pathlib
 import re
+import struct
 import subprocess
 import sys
 import time
+import zlib
 
 OUT = pathlib.Path("smoke")
+PICTURE = "aquascan-words.png"
+WORDS = ["WHITE MILK", "TEN TALL MEN", "LIFT THE LATHE", "HEAT THE KILN"]
+# The strokes of each letter, on a field 2 wide and 3 high.
+STROKES = {
+    "A": [(0, 3, 1, 0), (1, 0, 2, 3), (0.4, 2, 1.6, 2)],
+    "E": [(0, 0, 0, 3), (0, 0, 2, 0), (0, 1.5, 1.6, 1.5), (0, 3, 2, 3)],
+    "F": [(0, 0, 0, 3), (0, 0, 2, 0), (0, 1.5, 1.6, 1.5)],
+    "H": [(0, 0, 0, 3), (2, 0, 2, 3), (0, 1.5, 2, 1.5)],
+    "I": [(1, 0, 1, 3)],
+    "K": [(0, 0, 0, 3), (2, 0, 0, 1.8), (0.7, 1.2, 2, 3)],
+    "L": [(0, 0, 0, 3), (0, 3, 2, 3)],
+    "M": [(0, 0, 0, 3), (0, 0, 1, 2), (1, 2, 2, 0), (2, 0, 2, 3)],
+    "N": [(0, 0, 0, 3), (0, 0, 2, 3), (2, 0, 2, 3)],
+    "T": [(0, 0, 2, 0), (1, 0, 1, 3)],
+    "W": [(0, 0, 0.5, 3), (0.5, 3, 1, 1), (1, 1, 1.5, 3), (1.5, 3, 2, 0)],
+}
 
 
 class Failed(Exception):
@@ -31,6 +52,43 @@ def adb(*args: str, ok: bool = True) -> str:
     if ok and p.returncode:
         raise Failed(f"adb {' '.join(args)}: {text.strip()[-500:]}")
     return text
+
+
+def picture() -> bytes:
+    """A white page with [WORDS] on it, as a PNG."""
+    w, h, size, half = 1000, 1300, 22, 4
+    rows = [bytearray(b"\xff" * w) for _ in range(h)]
+    for n, line in enumerate(WORDS):
+        for i, letter in enumerate(line):
+            left, top = 90 + i * 2.8 * size, 200 + n * 200
+            for x0, y0, x1, y1 in STROKES.get(letter, []):
+                x0, x1, y0, y1 = left + x0 * size, left + x1 * size, top + y0 * size, top + y1 * size
+                dx, dy = x1 - x0, y1 - y0
+                for y in range(int(min(y0, y1) - 6), int(max(y0, y1) + 7)):
+                    for x in range(int(min(x0, x1) - 6), int(max(x0, x1) + 7)):
+                        t = max(0.0, min(1.0, ((x - x0) * dx + (y - y0) * dy) / (dx * dx + dy * dy)))
+                        away = math.hypot(x - x0 - t * dx, y - y0 - t * dy) - half
+                        rows[y][x] = min(rows[y][x], int(255 * max(0.0, min(1.0, away + 0.5))))
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 0, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(b"".join(b"\0" + r for r in rows))) + chunk(b"IEND", b""))
+
+
+def put_picture() -> None:
+    """Puts [picture] where the phone keeps its photos."""
+    file = OUT / PICTURE
+    file.write_bytes(picture())
+    adb("push", str(file), f"/sdcard/Pictures/{PICTURE}")
+    # The way to have it noticed changed with Android 10.
+    adb("shell", f"content call --uri content://media --method scan_file --arg /sdcard/Pictures/{PICTURE}", ok=False)
+    adb("shell", f"am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Pictures/{PICTURE}", ok=False)
+    for _ in range(30):
+        if PICTURE in adb("shell", "content query --uri content://media/external/images/media --projection _display_name", ok=False):
+            return
+        time.sleep(1)
+    print("The phone's list of photos does not have the picture yet", flush=True)
 
 
 def places(xml: str) -> str:
@@ -93,6 +151,46 @@ class Walk:
             adb("shell", f"input swipe {x} {y - 30} 10 {y - 30} 600")
             time.sleep(1)
 
+    def import_picture(self) -> None:
+        """Through the system's photo picker, or the list of files on versions without one."""
+        self.tap("Import")
+        self.tap(rf"Photo taken on .*|{re.escape(PICTURE)}.*", 60)
+        if not re.search(pattern("Save PDF"), self.see(r"Save PDF|Add \(1\)|Add|Done|Open|OPEN|Select|SELECT")):
+            self.tap(r"Add \(1\)|Add|Done|Open|OPEN|Select|SELECT")
+        self.see("Page 2 of 2.*", 60)
+
+    def copy_a_word(self) -> None:
+        """With the text field's own menu and keys, which other clipboard code answers than the Copy button."""
+        words = rf"[^\"]*(?:{'|'.join(w for line in WORDS for w in line.split() if len(w) > 3)})[^\"]*"
+        field = next(n for n in re.findall(r"<node [^>]*>", self.see(words)) if re.search(pattern(words), n))
+        x0, y0, _, y1 = map(int, re.search(r'bounds="\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]"', field).groups())
+        x, y = x0 + 60, (y0 + y1) // 2
+        adb("shell", f"input swipe {x} {y} {x} {y} 1200")  # a long press
+        time.sleep(2)
+        for key in ("KEYCODE_COPY", "KEYCODE_PASTE", "KEYCODE_PASTE"):
+            adb("shell", f"input keyevent {key}")
+            time.sleep(1)
+        self.see(r'[^"]*([A-Z]{3,})\1[^"]*')
+
+    def save_to_device(self) -> None:
+        """Through the system's own screen for it. The file must be a whole PDF."""
+        def pdfs() -> set[str]:
+            return {f for f in adb("shell", "find /sdcard/ -name '*.pdf'", ok=False).splitlines() if f.startswith("/") and f.endswith(".pdf")}
+        before = pdfs()
+        self.tap("More")
+        self.tap("Save to device")
+        self.tap("SAVE|Save", 60)
+        end = time.time() + 60
+        while True:
+            for file in pdfs() - before:
+                data = subprocess.run(["adb", "exec-out", f"cat '{file}'"], capture_output=True, timeout=60).stdout
+                if data.startswith(b"%PDF-") and b"%%EOF" in data[-32:]:
+                    self.see("1 document")
+                    return
+            if time.time() > end:
+                raise Failed(f"the PDF is not on the device. New there: {pdfs() - before}")
+            time.sleep(1)
+
     def back(self) -> None:
         adb("shell", "input keyevent KEYCODE_BACK")
 
@@ -103,7 +201,9 @@ class Walk:
         """Every window of the app must keep its content out of screenshots."""
         dump = adb("shell", "dumpsys window windows")
         windows = [w for w in re.split(r"\n  Window #\d+ ", dump) if re.match(rf"Window\{{\S+ \S+ {re.escape(self.package)}/", w)]
-        if not windows or not all(re.search(r"\bSECURE\b", w) for w in windows):
+        # Before Android 9 the flags are listed as a number.
+        numbers = [re.search(r"\bfl=#([0-9a-f]+)", w) for w in windows]
+        if not windows or not all(int(n[1], 16) & 0x2000 if n else re.search(r"\bSECURE\b", w) for w, n in zip(windows, numbers)):
             raise Failed(f"a window of the app can be recorded: {[w[:300] for w in windows]}")
 
     def run(self, apk: str) -> None:
@@ -147,19 +247,27 @@ class Walk:
         self.tap("Capture", 60)
         self.tap("Review 1 page", 60)
         self.see("Save PDF", 60)
+        self.import_picture()
         # Text recognition, with its library and models: an error leaves the review open.
         self.scroll_to("Copy text", "Import|Rotate|Crop")
         self.tap("Copy text")
         self.see("Save .txt", 180)
-        self.back()
+        self.copy_a_word()
+        # The first one may only close the keyboard.
+        for _ in range(3):
+            self.back()
+            time.sleep(1)
+            if not re.search(pattern("Save .txt"), self.screen()):
+                break
         self.tap("Save PDF")
         self.see("Page size")
         self.not_recordable()
         self.tap("Save PDF")
         self.see("1 document", 180)
-        # Listed with its page, so the PDF reader could open it. That line may be below the edge of the screen.
+        # Listed with its pages, so the PDF reader could open it. That line may be below the edge of the screen.
         adb("shell", "input swipe 160 450 160 200 600")
-        self.see(r"1 page.{1,6}· .*")
+        self.see(r"2 pages.{1,6}· .*")
+        self.save_to_device()
 
         crashes = adb("logcat", "-b", "crash", "-d", ok=False)
         if self.package in crashes:
@@ -174,6 +282,7 @@ def main() -> None:
     OUT.mkdir(exist_ok=True)
     # With buttons instead of gestures, the system leaves the swipes at the edges to the app.
     adb("shell", "cmd overlay enable com.android.internal.systemui.navbar.threebutton", ok=False)
+    put_picture()
     failed = 0
     for apk in sys.argv[1:]:
         walk = Walk(apk)

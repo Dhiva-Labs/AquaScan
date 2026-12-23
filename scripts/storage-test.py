@@ -18,6 +18,7 @@ import time
 
 PKG = "com.dhivalabs.aquascan"
 OLD_DATE = 1_600_000_000
+SDK = 34  # the Android version of the emulator, as an API level
 failures = []
 
 
@@ -131,14 +132,15 @@ def two_page_pdf() -> bytes:
 
 
 def head(path: str, n: int = 4) -> bytes:
-    return app(f'head -c {n} "{path}"')
+    # Android 8's "head" only counts lines.
+    return app(f'dd if="{path}" bs={n} count=1 2>/dev/null')
 
 
 def nothing_readable(when: str) -> None:
     # %PDF starts every PDF, ff d8 ff every JPEG.
-    paths = app("find . -type f \\( -path ./files/\\* -o -path ./cache/\\* \\)").decode().splitlines()
+    paths = app("find ./files ./cache -type f").decode().splitlines()
     bad = [p for p in paths if (h := head(p)).startswith(b"%PDF") or h.startswith(b"\xff\xd8\xff")]
-    check(f"no readable PDF or photo among the app's {len(paths)} files {when}", not bad, bad)
+    check(f"no readable PDF or photo among the app's {len(paths)} files {when}", "./files/documents/Old.pdf" in paths and not bad, bad or paths)
 
 
 def content(path: str) -> bytes:
@@ -146,13 +148,16 @@ def content(path: str) -> bytes:
 
 
 def saved(path: str) -> int:
-    """When a file was saved, in milliseconds: part of a document's address."""
+    """When a file was saved, in milliseconds, as an app is told: part of a document's address."""
     seconds, exact = app(f'stat -c "%Y %y" "{path}"').decode().split(" ", 1)
-    fraction = re.search(r":\d\d\.(\d+)", exact)
+    # Before Android 14 apps see whole seconds.
+    fraction = re.search(r":\d\d\.(\d+)", exact) if SDK >= 34 else None
     return int(seconds) * 1000 + (int(fraction.group(1)[:3]) if fraction else 0)
 
 
 def main() -> None:
+    global SDK
+    SDK = int(adb("shell", "getprop ro.build.version.sdk"))
     adb("uninstall", PKG, ok=False)
     adb("install", "-g", sys.argv[1])
     old = two_page_pdf()
@@ -162,7 +167,8 @@ def main() -> None:
     if not until(lambda: app("stat -c %s files/documents/Old.pdf").strip() == str(len(old)).encode(), 20):
         sys.exit("could not write the old PDF")
     time.sleep(1)
-    app(f"touch -d @{OLD_DATE} files/documents/Old.pdf")
+    # "touch" on older versions does not know "-d @seconds".
+    app(f"TZ=UTC touch -t {time.strftime('%Y%m%d%H%M.%S', time.gmtime(OLD_DATE))} files/documents/Old.pdf")
     app("cat > files/originals/left.jpg", data=b"\xff\xd8\xff left over")
     app("cat > files/scratch/half", data=b"%PDF half written")
     app("cat > cache/CameraX123.tmp", data=b"\xff\xd8\xff left over")
