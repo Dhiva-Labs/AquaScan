@@ -13,7 +13,10 @@
         <item quantity="one">%1$d document is waiting for you to connect. After a lost connection, only the same account gets it.</item>
         <item quantity="other">%1$d documents are waiting for you to connect. After a lost connection, only the same account gets them.</item>
     </plurals>
-    <string name="drive_cancel_waiting">Don\'t upload them</string>
+    <plurals name="drive_cancel_waiting">
+        <item quantity="one">Don\'t upload it</item>
+        <item quantity="other">Don\'t upload them</item>
+    </plurals>
     <string name="drive_waiting">Waiting for you to finish signing in to Google in the browser…</string>
     <string name="drive_connect">Connect</string>
     <string name="drive_disconnect">Disconnect</string>

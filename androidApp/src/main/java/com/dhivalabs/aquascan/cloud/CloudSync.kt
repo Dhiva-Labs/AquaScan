@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package com.dhivalabs.aquascan.cloud
 
+import androidx.annotation.DrawableRes
 import androidx.compose.runtime.Composable
 import kotlinx.coroutines.flow.StateFlow
 import java.io.File
 
 /** Where a document is in its trip to the user's own cloud. */
 enum class UploadState { Queued, Uploading, Uploaded, Failed }
+
+/** One row of a document's menu. */
+class CloudMenuItem(val label: String, @DrawableRes val icon: Int, val action: () -> Unit)
 
 /**
  * Optional upload of finished PDFs to the user's own cloud.
@@ -42,7 +46,7 @@ interface CloudSync {
     @Composable
     fun statusText(file: File): String?
 
-    /** What a document's menu offers, [upload], [cancel] or both, each with its label. */
+    /** What a document's menu offers: [upload], [cancel] or both. */
     @Composable
-    fun menu(file: File): List<Pair<String, () -> Unit>>
+    fun menu(file: File): List<CloudMenuItem>
 }
