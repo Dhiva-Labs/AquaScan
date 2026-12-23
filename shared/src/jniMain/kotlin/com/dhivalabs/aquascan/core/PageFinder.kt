@@ -122,7 +122,7 @@ class PageFinder private constructor(private val session: OrtSession, /** What r
         private const val PATIENCE_S = 5L
 
         /** Sides that leave the straight line by more than this share of the photo's diagonal make a bent page. */
-        private const val MIN_BEND = 0.004f
+        private const val MIN_BEND = 0.003f
 
         /**
          * Loads the network. XNNPACK runs it fastest on phone processors; the
